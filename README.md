@@ -36,6 +36,16 @@ $$
 
 The scripts for models (77) and (78) and for model (79) use identical training data, test data, and initial points in each corresponding trial.
 
+## Citation
+
+If you use this code in academic work, please cite the accompanying paper.
+
+> Qia Li, Na Zhang, Junyu Feng, and Hanwei Yan. *Proximal methods for structured nonsmooth optimization over Riemannian submanifolds*. arXiv preprint [arXiv:2411.15776](https://arxiv.org/abs/2411.15776).
+
 ## Acknowledgments
 
 The semismooth Newton (SSN) solver in [SSN_subproblem](SSN_subproblem) is adapted from the [ManPG implementation](https://github.com/chenshixiang/ManPG) by Shixiang Chen, Shiqian Ma, Anthony Man-Cho So, and Tong Zhang, with minor modifications. We thank the authors for making their code available.
+
+## License
+
+MIT
