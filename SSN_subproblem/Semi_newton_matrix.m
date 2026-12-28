@@ -5,7 +5,6 @@ XtX = eye(r);
 Xt  = X';
 %global  Dn pDn
 
-stop_flag = 0;
 Lam = Lam0;
 X_Lam_prod = B + 2*t*(X*Lam);
 [Z,Act_set,Inact_set] = prox_fun(X_Lam_prod,mut,r);
@@ -22,7 +21,7 @@ eta2 = 0.3;
 sigma = r_l;
 lambda0 = 1e-3;
 j = 0;
-while  r_l^2 > inner_tol
+while r_l^2 > inner_tol && j < inner_max_iter
     
     reg = lambda*max(min(r_l,0.1),1e-11);
     nnzZ = nnz(Z);
@@ -73,30 +72,45 @@ while  r_l^2 > inner_tol
         [new_d,~,~] = conjgrad(fun,-R_Lam,min(1e-4,1e-3*r_l));
         % norm_d = norm(new_d)^2;
     end
-     t_new = 1;
+    previous_Z = Z;
+    dual_slope = sum(R_Lam .* new_d, 'all');
+    dual_step = 0;
+    t_new = 1;
     X_d_prod = 2*t*(X*new_d);
     X_Lam_new_prod = X_Lam_prod + t_new*X_d_prod;
-   
-    %Lam_new = Lam + new_d ;
-    [Z, Act_set,Inact_set] = prox_fun(X_Lam_new_prod,mut,r);
-    ZX=Z'*X;
-    R_Lam_new = ZX+ZX'-2*eye(r);
-    
+    [Z, Act_set, Inact_set] = prox_fun(X_Lam_new_prod, mut, r);
+    ZX = Z'*X;
+    R_Lam_new = ZX+ZX'-2*XtX;
     r_l_new = norm(R_Lam_new,'fro');
-    while  r_l_new ^2 >=  r_l^2 *(1-  0.001 *t_new) && t_new > 1e-3
+
+    while r_l_new^2 >= r_l^2*(1 - 0.001*t_new) && t_new > 1e-3
+        if dual_step == 0 && dual_slope < 0
+            % Q(Lam) = ||Z(Lam)||_F^2/(2*t) - 2*trace(Lam), with gradient R_Lam.
+            dual_change = sum((Z-previous_Z) .* (Z+previous_Z), 'all')/(2*t) ...
+                - 2*t_new*trace(new_d);
+            if dual_change < 0.001*t_new*dual_slope
+                dual_step = t_new;
+            end
+        end
         t_new = 0.5*t_new;
-        %Lam_new = Lam + t_new* new_d ;
         X_Lam_new_prod = X_Lam_prod + t_new*X_d_prod;
-        [Z, Act_set,Inact_set] = prox_fun(X_Lam_new_prod,mut,r);
+        [Z, Act_set, Inact_set] = prox_fun(X_Lam_new_prod, mut, r);
         ZX = Z'*X;
-        R_Lam_new = ZX+ZX'-2*eye(r);
+        R_Lam_new = ZX+ZX'-2*XtX;
         r_l_new = norm(R_Lam_new,'fro');
-        %pho = -sum(sum(R_Lam_new.*new_d))/norm_d;
-        %      if r_l_new <= sigma % New step
-       
     end
-        Lam = Lam + t_new* new_d ;
-        r_l = r_l_new;
+    % Retain the residual test as the primary acceptance rule.
+    if r_l_new^2 >= r_l^2*(1 - 0.001*t_new) && dual_step > t_new
+        t_new = dual_step;
+        X_Lam_new_prod = X_Lam_prod + t_new*X_d_prod;
+        [Z, Act_set, Inact_set] = prox_fun(X_Lam_new_prod, mut, r);
+        ZX = Z'*X;
+        R_Lam_new = ZX+ZX'-2*XtX;
+        r_l_new = norm(R_Lam_new,'fro');
+    end
+
+    Lam = Lam + t_new*new_d;
+    r_l = r_l_new;
     %   sigma = r_l;
         R_Lam = R_Lam_new;
         RE = pDn*R_Lam(:);
@@ -139,13 +153,9 @@ while  r_l^2 > inner_tol
     %         end
     %     end
     
-    if j>inner_max_iter % return if inner loop > 100
-        stop_flag = 1;
-        break;
-    end
-    %  En(j)=r_l;
     j = j+1;
 end
+stop_flag = double(~(r_l^2 <= inner_tol));
 end
 
 function V = linop(Block_d,x,n,t,reg)

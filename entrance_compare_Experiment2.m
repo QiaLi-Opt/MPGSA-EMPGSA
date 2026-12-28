@@ -6,6 +6,7 @@ addpath ./SSN_subproblem
 addpath ./matrix_produce
 addpath ./algo_IO/dc_KyFan/
 addpath ./algorithm
+addpath ./algorithm/dc_KyFan/
 warning('off')
 
 % dimension for the matrix

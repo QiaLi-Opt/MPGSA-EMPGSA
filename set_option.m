@@ -7,7 +7,7 @@ switch algo
     case {'MPGSA','MPGSA_ConLS'}
         [n, p] = size(problem.X0);
         option.maxiter = 20000;  
-        option.inner_iter = 50;        
+        option.inner_iter = 100;        
         option.tol = 1e-8*n*p;
         option.p = p;    
         option.n = n;  
@@ -93,6 +93,7 @@ switch algo
         %option.mu = 2*problem.gamma;
         option.phi_init = problem.X0;
     case {'MPGSA_dcKFan_max'}
+        option.max_branches = 128;
         [n, p] = size(problem.X0);
         option.maxiter = 20000;  
         option.inner_iter = 100;        

@@ -74,6 +74,10 @@ alpha = 1;
 %eta = 1e-14;
 %eta = 1e-7;
 eta = option.eta;
+maxBranches = 128;
+if isfield(option,'max_branches')
+    maxBranches = option.max_branches;
+end
 
 SSN_num = 0;
 t = option.t;
@@ -81,79 +85,37 @@ t = option.t;
 for iter = 1:maxiter
     % gradient of function except for sparse term
     y = 2 * normAX * Ahalf(sign(AX));
-    [sortX,pos] = sort(abs(X(:)),'descend');
-    % Aeta = [];
-    Aeta = pos(1:K);
-    for j = 1:(numel(X)-K)
-        if (sortX(K)-sortX(K+j) >= eta) || (sortX(K + j) < 1e-18)
-            break;
-        else
-            Aeta(end+1) = pos(K+j);
-        end
-    end
-    if length(Aeta)>K
-        Keta = Aeta(K:end);
-        num_Keta = 1;
-        for j = 1:K-1
-            if (sortX(K-j)-sortX(K+1) < eta)
-                Keta(end+1) = pos(K-j);
-                num_Keta = num_Keta + 1;
-            else
-                break;
-            end
-        end
-        if (num_Keta == K)
-            comAeta = combnk(Aeta,K);
-        else
-            comAeta = combnk(Keta,num_Keta);
-            comAeta = [repmat(Aeta(1:K-num_Keta)',size(comAeta,1),1),comAeta];
-        end
-    else
-        comAeta = Aeta';
-    end
-    len_comAeta = size(comAeta,1);
-
+    smoothGrad = 2 * f * BX / g^2 - y / g;
+    [branchRows, branchSigns, branchGaps] = empgsa_signed_branches(X,K,mu,eta,smoothGrad,maxBranches);
 
     %% subproblem
     if alpha < t_min || num_inexact > 10
-        inner_tol = max(5e-16, min(1e-14,1e-5*tol*t^2)); % subproblem inexact;
+        inner_tol = 1e-7 * max(5e-16, min(1e-14,1e-5*tol*t^2)); % subproblem inexact;
     else
-        inner_tol = max(1e-13, min(1e-11,1e-3*tol*t^2));
+        inner_tol = 1e-7 * max(1e-13, min(1e-11,1e-3*tol*t^2));
     end
 
-    %maxpsi = sum(abs(X(pos(1:K))));
-    maxpsi =h2(X);
-    psi_Aeta = [];
-    i_Aeta= [];
+    len_i_Aeta = size(branchRows,1);
+    psi_Aeta = zeros(1,len_i_Aeta);
     PY = [];
-    num_Aeta = 0;
-    smoothGrad = 2 * f * BX / g^2 - y / g;
-    for i = 1:len_comAeta
-        tempt = mu * sum(abs(X(comAeta(i,:))));
-        if tempt > maxpsi - eta
-            num_Aeta = num_Aeta + 1;
-            psi_Aeta(num_Aeta) = tempt;
-            i_Aeta(num_Aeta,:) = comAeta(i,:);
-            psi_subgrad = zeros(n,p);
-            psi_subgrad(comAeta(i,:)) = sign(X(comAeta(i,:)));
-            f_diff = smoothGrad - mu * psi_subgrad;
-            if iter == 1
-                [PY(:,:,num_Aeta),num_inner(iter),Lam, opt_sub(iter),in_flag] = Semi_newton_matrix(n,p,X,t,X-t*f_diff,mu*t,inner_tol,prox_fun,inner_iter,zeros(p),Dn,pDn);
-            else
-                [PY(:,:,num_Aeta),num_inner(iter),Lam, opt_sub(iter),in_flag] = Semi_newton_matrix(n,p,X,t,X-t*f_diff,mu*t,inner_tol,prox_fun,inner_iter,Lam,Dn,pDn);
-            end
-            SSN_num = SSN_num + 1;
-            if in_flag == 1   % subprolem not exact.
-                inner_flag = 1 + inner_flag;
-            end
+    for i = 1:len_i_Aeta
+        indices = branchRows(i,:);
+        selectedValues = reshape(X(indices),1,[]);
+        psi_Aeta(i) = mu * sum(branchSigns(i,:) .* selectedValues);
+        psi_subgrad = zeros(n,p);
+        psi_subgrad(indices) = branchSigns(i,:);
+        f_diff = smoothGrad - mu * psi_subgrad;
+        if iter == 1
+            [PY(:,:,i),num_inner(iter),Lam, opt_sub(iter),in_flag] = Semi_newton_matrix(n,p,X,t,X-t*f_diff,mu*t,inner_tol,prox_fun,inner_iter,zeros(p),Dn,pDn);
         else
-            continue;
+            [PY(:,:,i),num_inner(iter),Lam, opt_sub(iter),in_flag] = Semi_newton_matrix(n,p,X,t,X-t*f_diff,mu*t,inner_tol,prox_fun,inner_iter,Lam,Dn,pDn);
+        end
+        SSN_num = SSN_num + 1;
+        if in_flag == 1   % subprolem not exact.
+            inner_flag = 1 + inner_flag;
         end
     end
 
-
-
-    len_i_Aeta = size(i_Aeta,1);
     alpha = 1;
     F_trial_vector = zeros(len_i_Aeta, 1);
     F_V_vector = zeros(len_i_Aeta, 1);
@@ -176,14 +138,20 @@ for iter = 1:maxiter
     F_trial = F_trial_vector(i_hat);
     D_i_hat = PY(:,:,i_hat)-X;
     normDsquared=norm(D_i_hat,'fro')^2;
-    activeNormSquared = empgsa_active_residual(X,K,sortX,i_Aeta,PY);
+    % Check only the exact active branches for which a direction was computed.
+    activeRows = find(branchGaps == 0);
+    activeDirectionNorms = zeros(numel(activeRows),1);
+    for j = 1:numel(activeRows)
+        activeDirectionNorms(j) = norm(PY(:,:,activeRows(j))-X,'fro')^2;
+    end
+    activeNormSquared = max(activeDirectionNorms);
     if ~isempty(activeNormSquared) && activeNormSquared/t^2 < tol
         normDsquared = activeNormSquared;
         time_MPGSA_dcKFan_max(end) = toc(tstart);
         break;
     end
     %% linesearch
-    while (F_trial > min(F_line) - (1/(4*t*alpha))*normDsquared) && (abs(F_trial-F(end))/max(1,abs(F(end)))>1e-12)
+    while (F_trial > min(F_line) - (1/(4*t*alpha))*normDsquared)
         % linesearch stepsize
         alpha = 0.5*alpha;
         

@@ -86,9 +86,9 @@ for iter = 1:maxiter
 
     %% subproblem
     if alpha < t_min || num_inexact > 10
-        inner_tol = max(5e-16, min(1e-14,1e-5*tol*t^2)); % subproblem inexact;
+        inner_tol = 1e-7 * max(5e-16, min(1e-14,1e-5*tol*t^2)); % subproblem inexact;
     else
-        inner_tol = max(1e-13, min(1e-11,1e-3*tol*t^2));
+        inner_tol = 1e-7 * max(1e-13, min(1e-11,1e-3*tol*t^2));
     end
     if iter == 1
         [PY,num_inner(iter),Lam, opt_sub(iter),in_flag] = Semi_newton_matrix(n,p,X,t,X-t*f_diff,mu*t,inner_tol,prox_fun,inner_iter,zeros(p),Dn,pDn);
@@ -105,6 +105,7 @@ for iter = 1:maxiter
     D = PY-X; %descent direction D
     normDsquared=norm(D,'fro')^2;
     if  normDsquared/t^2 < tol  
+        time_MPGSA_dcKFan(end) = toc(tstart);
         break;
     end
 %     if norm(D,'fro') < tol * t
@@ -123,7 +124,7 @@ for iter = 1:maxiter
     F_trial = -(fZ/gZ)+h1(Z)-h2(Z);
 
     %% linesearch
-    while (F_trial > F(end) - 0.5/t*alpha*normDsquared) && (abs(F_trial-F(end))/max(1,abs(F(end)))>1e-12)
+    while (F_trial > F(end) - 0.5/t*alpha*normDsquared)
         % linesearch stepsize
         alpha = 0.5*alpha;
         linesearch_flag = 1;

@@ -110,9 +110,9 @@ for iter = 1:maxiter
     dX_old = dX;
     %% subproblem
     if alpha < t_min || num_inexact > 10
-        inner_tol = max(5e-16, min(1e-14,1e-5*tol*t^2)); % subproblem inexact;
+        inner_tol = 1e-7 * max(5e-16, min(1e-14,1e-5*tol*t^2)); % subproblem inexact;
     else
-        inner_tol = max(1e-13, min(1e-11,1e-3*tol*t^2));
+        inner_tol = 1e-7 * max(1e-13, min(1e-11,1e-3*tol*t^2));
     end
     if iter == 1     
 %         tssn = tic;
@@ -141,6 +141,7 @@ for iter = 1:maxiter
     if  normDsquared/t^2 < tol  
     %if  normDsquared*(L^2) < tol  
     %if sqrt(normDsquared)/t < tol
+        time_MPGSA(end) = toc(tstart);
         break;
     end
     
@@ -158,7 +159,7 @@ for iter = 1:maxiter
     F_trial = -(traceZAZ/traceZBZ)+h(Z);
 
     %% linesearch
-    while (F_trial >= F(end) - 0.5/t*alpha*normDsquared) %&& ((F_trial-F(end))/(F(end))>1e-12)
+    while (F_trial >= F(end) - 0.5/t*alpha*normDsquared)
         % linesearch stepsize
         alpha = 0.5*alpha;
         linesearch_flag = 1;
