@@ -83,10 +83,6 @@ alpha = 1;
 %eta = 1e-14;
 %eta = 1e-7;
 eta = option.eta;
-maxBranches = 128;
-if isfield(option,'max_branches')
-    maxBranches = option.max_branches;
-end
 
 SSN_num = 0;
 X_old = zeros(n,p);
@@ -117,7 +113,7 @@ for iter = 1:maxiter
     dX_old = dX;
     %}
     smoothGrad = 2 * traceXAX * BX / traceXBX^2 - 2 * AX / traceXBX;
-    [branchRows, branchSigns, branchGaps] = empgsa_signed_branches(X,K,mu,eta,smoothGrad,maxBranches);
+    [branchRows, branchSigns, branchGaps] = empgsa_signed_branches(X,K,mu,eta,smoothGrad);
 
     %% subproblem
     if alpha < t_min || num_inexact > 10
@@ -169,7 +165,7 @@ for iter = 1:maxiter
     F_trial = F_trial_vector(i_hat);
     D_i_hat = PY(:,:,i_hat)-X;
     normDsquared=norm(D_i_hat,'fro')^2;
-    % Check only the exact active branches for which a direction was computed.
+    % Exact active representatives recover the maximum over the full active set.
     activeRows = find(branchGaps == 0);
     activeDirectionNorms = zeros(numel(activeRows),1);
     for j = 1:numel(activeRows)

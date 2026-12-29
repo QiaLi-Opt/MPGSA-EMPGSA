@@ -1,88 +1,7 @@
-function [rows,signs,gaps] = empgsa_signed_branches(X,K,mu,eta,G,limit)
-% Keep at most limit signed branches, prioritizing exact active branches.
-% A call without a limit enumerates all near-active branches.
-if nargin < 6
-    limit = Inf;
-else
-    validateattributes(limit, {'numeric'}, {'scalar','integer','positive','finite'});
-end
-[rows,signs,gaps,capped] = limited_signed_branches(X,K,mu,eta,limit);
-if ~capped
-    return;
-end
-% Rebuild the list at the cap so near-active branches cannot displace exact ones.
-x=X(:);
-a=sort(abs(x),'descend');
-cutoff=a(K);
-fixed=find(abs(x)>cutoff);
-optional=find(abs(x)==cutoff);
-slots=K-numel(fixed);
-[~,order]=sort(abs(G(optional)),'descend');
-optional=optional(order);
-exactWays=1;
-for j=1:min(slots,numel(optional)-slots)
-    exactWays=exactWays*(numel(optional)-j+1)/j;
-    if exactWays>limit
-        break;
-    end
-end
-if cutoff==0
-    exactWays=exactWays*2^slots;
-end
-exactRows=zeros(min(limit,round(exactWays)),K);
-exactSigns=zeros(size(exactRows));
-fixedSigns=sign(x(fixed)).';
-number=0;
-% Visit small prefixes of the gradient-ranked positions first.
-for last=slots:numel(optional)
-    prefix=1:slots-1;
-    while true
-        extra=optional([prefix,last]);
-        if cutoff==0
-            preferred=-sign(G(extra));
-            preferred(preferred==0)=1;
-            combinations=min(2^slots,size(exactRows,1)-number);
-        else
-            preferred=sign(x(extra));
-            combinations=1;
-        end
-        for mask=0:combinations-1
-            symbol=preferred(:).';
-            if cutoff==0
-                flip=mod(floor(mask./2.^(0:slots-1)),2)==1;
-                symbol(flip)=-symbol(flip);
-            end
-            number=number+1;
-            exactRows(number,:)=[fixed.',extra(:).'];
-            exactSigns(number,:)=[fixedSigns,symbol];
-        end
-        if number==size(exactRows,1)
-            break;
-        end
-        advance=find(prefix < (last-slots+1:last-1),1,'last');
-        if isempty(advance)
-            break;
-        end
-        prefix(advance:end)=prefix(advance)+(1:numel(prefix)-advance+1);
-    end
-    if number==size(exactRows,1)
-        break;
-    end
-end
-assert(number==size(exactRows,1));
-% Fill any remaining slots from the bounded near-active list.
-near=find(gaps>0);
-[~,order]=sort(gaps(near),'ascend');
-selected=near(order(1:limit-number));
-rows=[exactRows;rows(selected,:)];
-signs=[exactSigns;signs(selected,:)];
-gaps=[zeros(number,1);gaps(selected)];
-end
+function [branchRows, branchSigns, branchGaps] = empgsa_signed_branches(X,K,mu,eta,G)
+% Enumerate every near-active group, using one representative for the zero rows.
 
-function [branchRows, branchSigns, branchGaps, truncated] = limited_signed_branches(X,K,mu,eta,limit)
-% Enumerate until the candidate list is full or the search is exhausted.
-
-truncated = false;
+zeroRows = all(X == 0, 2);
 values = X(:);
 numEntries = numel(values);
 validateattributes(K, {'numeric'}, {'scalar','integer','>=',1,'<=',numEntries});
@@ -97,7 +16,22 @@ if mu == 0
     return;
 end
 
-[magnitudes, positions] = sort(abs(values), 'descend');
+numCoupled = numEntries;
+if any(zeroRows)
+    freeEntries = repmat(zeroRows, 1, size(X,2));
+    coupled = find(~freeEntries(:));
+    free = find(freeEntries(:));
+    [~, order] = sort(abs(values(coupled)), 'descend');
+    [~, freeOrder] = sort(abs(G(free)), 'descend');
+    free = free(freeOrder);
+    positions = [coupled(order); free];
+    magnitudes = abs(values(positions));
+    numCoupled = numel(coupled);
+    freeSigns = -sign(G(free));
+    freeSigns(freeSigns == 0) = 1;
+else
+    [magnitudes, positions] = sort(abs(values), 'descend');
+end
 alignedSigns = ones(numEntries,1);
 alignedSigns(values(positions) < 0) = -1;
 
@@ -126,6 +60,24 @@ while depth > 0
         continue;
     end
 
+    if rank > numCoupled
+        % The coupled prefix fixes both the branch gap and the constrained part.
+        % Fill every remaining slot from the gradient-ranked zero entries.
+        gap = alignedGap;
+        for slot = depth+1:K
+            gap = gap + mu * magnitudes(slot);
+        end
+        if gap < eta
+            freeSlots = 1:(K-depth+1);
+            prefix = reshape(positions(chosenRanks(1:depth-1)),1,[]);
+            branchRows(end+1,:) = [prefix, reshape(free(freeSlots),1,[])];
+            branchSigns(end+1,:) = [chosenSigns(1:depth-1), reshape(freeSigns(freeSlots),1,[])];
+            branchGaps(end+1,1) = gap;
+        end
+        depth = depth - 1;
+        continue;
+    end
+
     branchSign = alignedSigns(rank);
     if tryAligned(depth)
         gap = alignedGap;
@@ -143,10 +95,6 @@ while depth > 0
     chosenRanks(depth) = rank;
     chosenSigns(depth) = branchSign;
     if depth == K
-        if numel(branchGaps) == limit
-            truncated = true;
-            return;
-        end
         branchRows(end+1,:) = positions(chosenRanks);
         branchSigns(end+1,:) = chosenSigns;
         branchGaps(end+1,1) = gap;

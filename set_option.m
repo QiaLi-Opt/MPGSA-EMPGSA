@@ -93,7 +93,6 @@ switch algo
         %option.mu = 2*problem.gamma;
         option.phi_init = problem.X0;
     case {'MPGSA_dcKFan_max'}
-        option.max_branches = 128;
         [n, p] = size(problem.X0);
         option.maxiter = 20000;  
         option.inner_iter = 100;        
