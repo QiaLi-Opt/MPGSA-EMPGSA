@@ -1,44 +1,84 @@
-function [x, k,res] = conjgrad(A,b,tol)
-% CONJGRAD  Conjugate Gradient Method.
-% solving A*x = b;  A is linear operator, b is n*n matrix
-% A(x) is column wise mapping A: x(:,i) -> b(:,i) with A = bldiag{A1,A2,..An}
-k = 0;
-if nargin<3
-    tol=1e-7;
-end
-tol = max(1e-7, tol);
+function [x,k,res,flag] = conjgrad(A,b,tol,maxiter)
+%CONJGRAD Conjugate gradients for a symmetric positive-definite operator.
+% B and X may be matrices, with the Frobenius inner product. TOL is an
+% absolute residual tolerance; it is not raised to a fixed floor.
+% The first three outputs retain their original order. FLAG is 0 after
+% convergence, 1 at the iteration limit, and 2 for a breakdown/nonfinite
+% operator result. RES is always the explicitly recomputed ||B-A(X)||_F.
 
-x = 0;
-r = b ;%- A(x);
-r_norm = norm(r,'fro')^2;
-if r_norm < tol^2
-    res = sqrt(r_norm);
-    return
+if nargin < 3, tol = 1e-7; end
+if nargin < 4, maxiter = numel(b); end
+validateattributes(b,{'numeric'},{'real','finite','nonempty'});
+validateattributes(tol,{'numeric'},{'real','scalar','finite','positive'});
+validateattributes(maxiter,{'numeric'},{'real','scalar','finite','integer','nonnegative'});
+x = zeros(size(b));
+r = b;
+res = norm(r,'fro');
+k = 0;
+flag = 1;
+if res <= tol
+    flag = 0;
+    return;
 end
 p = r;
-
-Ap = A(p);
-%s = dot(y,z);
-s = sum(sum(p.*Ap));
-%t = dot(r,y)./s;
-alpha = r_norm/s;
-x = x + alpha*p;
-r_norm_prev = r_norm;
-
-for k = 1:numel(b)
-    r = r - alpha*Ap;
-    r_norm = norm(r,'fro')^2;
-    if r_norm <tol^2
-        res = sqrt(r_norm);
-        return;
-    end
-    %B = dot(r,z)./s;
-    Beta = r_norm/r_norm_prev;
-    p = r + Beta*p;
+rr = sum(r(:).*r(:));
+for step = 1:maxiter
     Ap = A(p);
-    s = sum(sum(p.*Ap));
-    alpha = r_norm/s;
-    x = x + alpha*p;
-    r_norm_prev = r_norm;
+    if ~isequal(size(Ap),size(b)) || any(~isfinite(Ap(:)))
+        flag = 2;
+        break;
+    end
+    curvature = sum(p(:).*Ap(:));
+    if ~isfinite(curvature) || curvature <= 0 || ~isfinite(rr)
+        flag = 2;
+        break;
+    end
+    alpha = rr/curvature;
+    candidate = x+alpha*p;
+    if ~isfinite(alpha) || any(~isfinite(candidate(:)))
+        flag = 2;
+        break;
+    end
+    x = candidate;
+    k = step;
+    r = r-alpha*Ap;
+    rrNew = sum(r(:).*r(:));
+    res = norm(r,'fro');
+    if ~isfinite(res) || ~isfinite(rrNew)
+        flag = 2;
+        break;
+    end
+    if res <= tol
+        % Check the true residual before reporting convergence.
+        Ax = A(x);
+        if ~isequal(size(Ax),size(b)) || any(~isfinite(Ax(:)))
+            flag = 2;
+            break;
+        end
+        r = b-Ax;
+        res = norm(r,'fro');
+        if res <= tol
+            flag = 0;
+            return;
+        end
+        % Restart if rounding made the recursive residual optimistic.
+        rr = sum(r(:).*r(:));
+        p = r;
+    else
+        p = r+(rrNew/rr)*p;
+        rr = rrNew;
+    end
+end
+Ax = A(x);
+if ~isequal(size(Ax),size(b)) || any(~isfinite(Ax(:)))
+    res = Inf;
+    flag = 2;
+else
+    res = norm(b-Ax,'fro');
+    if isfinite(res) && res <= tol
+        flag = 0;
+    elseif ~isfinite(res)
+        flag = 2;
+    end
 end
 end

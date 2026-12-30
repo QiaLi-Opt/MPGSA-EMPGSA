@@ -7,7 +7,8 @@ function [out,flag_succ] = algo_IO_normal(option,algo_name)
 %       * out        : output result
 %       * flag_succ  : count of the successful convergence situation
 
-addpath('algorithm\normal\')
+repo_root = fileparts(fileparts(fileparts(mfilename('fullpath'))));
+addpath(fullfile(repo_root,'algorithm','normal'));
 switch algo_name
     case {'MPGSA'}
         [output] = MPGSA(option);
@@ -33,50 +34,47 @@ end
 
 switch algo_name
     case {'MPGSA'}
-        if output.flag_succ == 1
-            out.X = output.X;
-            out.time = output.time(end);
-            out.times = output.time;
-            out.iter = output.iteration(end);
-            out.fval = output.F(end);
-            out.fvals = output.F;
-            out.spar = output.sparsity;
-            out.iteration = output.iteration;
-            out.num_linesearch = output.num_linesearch;
-            out.Vf_stop = output.Vf_stop;
-            out.SSN_num = output.SSN_num;
-            out.SSN_fail = output.SSN_fail;
-            out.line_fail = output.line_fail;
-            out.SSN_SingleTime = sum(output.SSN_SingleTime) / output.SSN_num;
-            flag_succ = 1;
+        out.X = output.X;
+        out.time = output.time(end);
+        out.times = output.time;
+        out.iter = output.iter;
+        out.fval = output.F(end);
+        out.fvals = output.F;
+        out.spar = output.sparsity;
+        out.iteration = output.iteration;
+        out.num_linesearch = output.num_linesearch;
+        out.Vf_stop = output.Vf_stop;
+        out.SSN_num = output.SSN_num;
+        out.SSN_fail = output.SSN_fail;
+        out.line_fail = output.line_fail;
+        if output.SSN_num > 0
+            out.SSN_SingleTime = sum(output.SSN_SingleTime)/output.SSN_num;
         else
-            out.time = NaN;
-            out.times = NaN;
-            out.iter = NaN;
-            out.fval = NaN;
-            out.fvals = NaN;
-            out.spar = NaN;
-            out.iteration = NaN;
-            out.num_linesearch = NaN;
-            out.Vf_stop = NaN;
-            out.SSN_num = NaN;
-            out.SSN_fail = NaN;
-            out.line_fail = NaN;
-            out.SSN_SingleTime = NaN;
-            flag_succ = 0;
+            out.SSN_SingleTime = 0;
         end
+        out.mean_ssn = output.mean_ssn;
+        out.SSN_iterations = output.SSN_iterations;
+        out.diagnostics = output.diagnostics;
+        out.converged = output.converged;
+        out.stop_reason = output.stop_reason;
+        flag_succ = output.flag_succ;
     case {'almssn'}
         out.X = almssn_solver.X;
         out.time = output.time(end);
         out.times = output.time;
         out.fval = output.loss(end);
         out.Fvals = output.loss;
-	    out.spar = output.sparse(end);
+        out.spar = output.sparse(end);
         out.iteration = output.iteration;
+        out.iter = output.iteration;
         out.SSN_num = output.SSN_number;
         out.num_linesearch = output.num_linesearch;
-        out.SSN_SingleTime = sum(output.SSN_SingleTime) / output.SSN_number;
-        flag_succ = 1;
+        out.SSN_SingleTime = sum(output.SSN_SingleTime) / max(1,output.SSN_number);
+        out.converged = output.converged;
+        out.stop_reason = output.stop_reason;
+        out.primal_error = output.primal_error(end);
+        out.stationarity_error = output.stationarity_error(end);
+        flag_succ = double(output.converged);
 
     case {'MPGSA_SPCA'}
         if output.flag_succ == 1

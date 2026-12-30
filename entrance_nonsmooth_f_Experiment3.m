@@ -29,8 +29,17 @@ eta = 1e-7;
 N = 1;
 N = 50;
 
-accuracy_MPGSA_dcKFan = zeros(N, 1);
-accuracy_MPGSA_dcKFan_max = zeros(N, 1);
+accuracy_MPGSA_dcKFan = NaN(N, 1);
+accuracy_MPGSA_dcKFan_max = NaN(N, 1);
+
+
+% Preserve raw solver metrics; success masks control means and SVM use.
+MPGSA_dcKFan.success = false(N,1);
+MPGSA_dcKFan.svm_ready = false(N,1);
+MPGSA_dcKFan.classified = false(N,1);
+MPGSA_dcKFan_max.success = false(N,1);
+MPGSA_dcKFan_max.svm_ready = false(N,1);
+MPGSA_dcKFan_max.classified = false(N,1);
 
 for trial_id = 1:N
     disp(trial_id);
@@ -105,55 +114,123 @@ for trial_id = 1:N
 
     MPGSA_dcKFan.F(trial_id) = MPGSA_dcKFan_output.fval;   MPGSA_dcKFan.iter(trial_id) = MPGSA_dcKFan_output.iter;
     MPGSA_dcKFan.times(trial_id) = MPGSA_dcKFan_output.time;   MPGSA_dcKFan.sparse(trial_id) = MPGSA_dcKFan_output.spar;
-    MPGSA_dcKFan_X = MPGSA_dcKFan_output.X;
+    MPGSA_dcKFan.flag(trial_id) = flag_succ.MPGSA_dcKFan;
+    [MPGSA_dcKFan.success(trial_id), MPGSA_dcKFan.stop_reason{trial_id}] = ...
+        experiment_solver_status(MPGSA_dcKFan_output, flag_succ.MPGSA_dcKFan, [n,p]);
+    MPGSA_dcKFan.classification_reason{trial_id} = MPGSA_dcKFan.stop_reason{trial_id};
+    MPGSA_dcKFan_X = [];
+    if isfield(MPGSA_dcKFan_output, 'X')
+        MPGSA_dcKFan_X = MPGSA_dcKFan_output.X;
+    end
+    if ~MPGSA_dcKFan.success(trial_id)
+        fprintf(fid, 'MPGSA_dcKFan trial %d excluded: %s.\n', ...
+            trial_id, MPGSA_dcKFan.stop_reason{trial_id});
+    end
 
     MPGSA_dcKFan_max.F(trial_id) = MPGSA_dcKFan_max_output.fval;   MPGSA_dcKFan_max.iter(trial_id) = MPGSA_dcKFan_max_output.iter;
     MPGSA_dcKFan_max.times(trial_id) = MPGSA_dcKFan_max_output.time;   MPGSA_dcKFan_max.sparse(trial_id) = MPGSA_dcKFan_max_output.spar;
-    MPGSA_dcKFan_max_X = MPGSA_dcKFan_max_output.X;
+    MPGSA_dcKFan_max.flag(trial_id) = flag_succ.MPGSA_dcKFan_max;
+    [MPGSA_dcKFan_max.success(trial_id), MPGSA_dcKFan_max.stop_reason{trial_id}] = ...
+        experiment_solver_status(MPGSA_dcKFan_max_output, flag_succ.MPGSA_dcKFan_max, [n,p]);
+    MPGSA_dcKFan_max.classification_reason{trial_id} = MPGSA_dcKFan_max.stop_reason{trial_id};
+    MPGSA_dcKFan_max_X = [];
+    if isfield(MPGSA_dcKFan_max_output, 'X')
+        MPGSA_dcKFan_max_X = MPGSA_dcKFan_max_output.X;
+    end
+    if ~MPGSA_dcKFan_max.success(trial_id)
+        fprintf(fid, 'MPGSA_dcKFan_max trial %d excluded: %s.\n', ...
+            trial_id, MPGSA_dcKFan_max.stop_reason{trial_id});
+    end
 
     %给数据集降维
-    train_data_MPGSA_dcKFan_shuffled = train_data_shuffled * MPGSA_dcKFan_X;
-    train_data_MPGSA_dcKFan_max_shuffled = train_data_shuffled * MPGSA_dcKFan_max_X;
+    if MPGSA_dcKFan.success(trial_id)
+        train_data_MPGSA_dcKFan_shuffled = train_data_shuffled * MPGSA_dcKFan_X;
+        test_data_MPGSA_dcKFan = test_data * MPGSA_dcKFan_X;
+        MPGSA_dcKFan.svm_ready(trial_id) = ...
+            all(isfinite(train_data_MPGSA_dcKFan_shuffled(:))) && all(isfinite(test_data_MPGSA_dcKFan(:)));
+        if ~MPGSA_dcKFan.svm_ready(trial_id)
+            MPGSA_dcKFan.classification_reason{trial_id} = 'nonfinite_projection';
+            fprintf(fid, 'MPGSA_dcKFan trial %d SVM skipped: nonfinite projection.\n', trial_id);
+        end
+    end
+    if MPGSA_dcKFan_max.success(trial_id)
+        train_data_MPGSA_dcKFan_max_shuffled = train_data_shuffled * MPGSA_dcKFan_max_X;
+        test_data_MPGSA_dcKFan_max = test_data * MPGSA_dcKFan_max_X;
+        MPGSA_dcKFan_max.svm_ready(trial_id) = ...
+            all(isfinite(train_data_MPGSA_dcKFan_max_shuffled(:))) && all(isfinite(test_data_MPGSA_dcKFan_max(:)));
+        if ~MPGSA_dcKFan_max.svm_ready(trial_id)
+            MPGSA_dcKFan_max.classification_reason{trial_id} = 'nonfinite_projection';
+            fprintf(fid, 'MPGSA_dcKFan_max trial %d SVM skipped: nonfinite projection.\n', trial_id);
+        end
+    end
 
     %SVM
     % 训练模型
-    model_MPGSA_dcKFan = svmtrain(train_label_shuffled, train_data_MPGSA_dcKFan_shuffled, '-s 0 -t 0 -c 1 -b 1 -q');
-    model_MPGSA_dcKFan_max = svmtrain(train_label_shuffled, train_data_MPGSA_dcKFan_max_shuffled, '-s 0 -t 0 -c 1 -b 1 -q');
+    if MPGSA_dcKFan.svm_ready(trial_id)
+        model_MPGSA_dcKFan = svmtrain(train_label_shuffled, train_data_MPGSA_dcKFan_shuffled, '-s 0 -t 0 -c 1 -b 1 -q');
+    end
+    if MPGSA_dcKFan_max.svm_ready(trial_id)
+        model_MPGSA_dcKFan_max = svmtrain(train_label_shuffled, train_data_MPGSA_dcKFan_max_shuffled, '-s 0 -t 0 -c 1 -b 1 -q');
+    end
 
     % 测试模型并直接获取准确率
-    test_data_MPGSA_dcKFan = test_data * MPGSA_dcKFan_X;
-    test_data_MPGSA_dcKFan_max = test_data * MPGSA_dcKFan_max_X;
 
-    [~, accuracy_MPGSA_dcKFan1, ~] = svmpredict(test_label, test_data_MPGSA_dcKFan, model_MPGSA_dcKFan, '-b 1 -q');
-    [~, accuracy_MPGSA_dcKFan_max1, ~] = svmpredict(test_label, test_data_MPGSA_dcKFan_max, model_MPGSA_dcKFan_max, '-b 1 -q');
+    if MPGSA_dcKFan.svm_ready(trial_id)
+        [~, accuracy_MPGSA_dcKFan1, ~] = svmpredict(test_label, test_data_MPGSA_dcKFan, model_MPGSA_dcKFan, '-b 1 -q');
+    end
+    if MPGSA_dcKFan_max.svm_ready(trial_id)
+        [~, accuracy_MPGSA_dcKFan_max1, ~] = svmpredict(test_label, test_data_MPGSA_dcKFan_max, model_MPGSA_dcKFan_max, '-b 1 -q');
+    end
 
     % 保存准确率到指定索引
-    accuracy_MPGSA_dcKFan(trial_id) = accuracy_MPGSA_dcKFan1(1); % 将准确率百分比保存在指定的索引处
-    accuracy_MPGSA_dcKFan_max(trial_id) = accuracy_MPGSA_dcKFan_max1(1);
+    if MPGSA_dcKFan.svm_ready(trial_id)
+        accuracy_MPGSA_dcKFan(trial_id) = accuracy_MPGSA_dcKFan1(1);
+        MPGSA_dcKFan.classified(trial_id) = isfinite(accuracy_MPGSA_dcKFan(trial_id));
+        if MPGSA_dcKFan.classified(trial_id)
+            MPGSA_dcKFan.classification_reason{trial_id} = 'classified';
+        else
+            MPGSA_dcKFan.classification_reason{trial_id} = 'nonfinite_accuracy';
+        end
+    end
+    if MPGSA_dcKFan_max.svm_ready(trial_id)
+        accuracy_MPGSA_dcKFan_max(trial_id) = accuracy_MPGSA_dcKFan_max1(1);
+        MPGSA_dcKFan_max.classified(trial_id) = isfinite(accuracy_MPGSA_dcKFan_max(trial_id));
+        if MPGSA_dcKFan_max.classified(trial_id)
+            MPGSA_dcKFan_max.classification_reason{trial_id} = 'classified';
+        else
+            MPGSA_dcKFan_max.classification_reason{trial_id} = 'nonfinite_accuracy';
+        end
+    end
 
 end
-average_accuracy_MPGSA_dcKFan = mean(accuracy_MPGSA_dcKFan)
-average_accuracy_MPGSA_dcKFan_max = mean(accuracy_MPGSA_dcKFan_max)
+fprintf(1, 'MPGSA means include successful runs only; no successful runs gives NaN.\n');
+fprintf(1, 'MPGSA_dcKFan convergence successes: %d/%d; failures: %d; valid SVM accuracies: %d/%d.\n', ...
+    sum(MPGSA_dcKFan.success), N, sum(~MPGSA_dcKFan.success), sum(MPGSA_dcKFan.classified), N);
+fprintf(1, 'MPGSA_dcKFan_max convergence successes: %d/%d; failures: %d; valid SVM accuracies: %d/%d.\n', ...
+    sum(MPGSA_dcKFan_max.success), N, sum(~MPGSA_dcKFan_max.success), sum(MPGSA_dcKFan_max.classified), N);
+
+average_accuracy_MPGSA_dcKFan = experiment_success_mean(accuracy_MPGSA_dcKFan, MPGSA_dcKFan.success & MPGSA_dcKFan.classified)
+average_accuracy_MPGSA_dcKFan_max = experiment_success_mean(accuracy_MPGSA_dcKFan_max, MPGSA_dcKFan_max.success & MPGSA_dcKFan_max.classified)
 
 id_n = 1;
 % iter
-iter.MPGSA_dcKFan(id_n) = mean(MPGSA_dcKFan.iter);
-iter.MPGSA_dcKFan_max(id_n) = mean(MPGSA_dcKFan_max.iter);
+iter.MPGSA_dcKFan(id_n) = experiment_success_mean(MPGSA_dcKFan.iter, MPGSA_dcKFan.success);
+iter.MPGSA_dcKFan_max(id_n) = experiment_success_mean(MPGSA_dcKFan_max.iter, MPGSA_dcKFan_max.success);
 
 % fval
-Fval.MPGSA_dcKFan(id_n) = mean(MPGSA_dcKFan.F);
-Fval.MPGSA_dcKFan_max(id_n) = mean(MPGSA_dcKFan_max.F);
+Fval.MPGSA_dcKFan(id_n) = experiment_success_mean(MPGSA_dcKFan.F, MPGSA_dcKFan.success);
+Fval.MPGSA_dcKFan_max(id_n) = experiment_success_mean(MPGSA_dcKFan_max.F, MPGSA_dcKFan_max.success);
 
 
 % time
-time.MPGSA_dcKFan(id_n) = mean(MPGSA_dcKFan.times);
-time.MPGSA_dcKFan_max(id_n) = mean(MPGSA_dcKFan_max.times);
+time.MPGSA_dcKFan(id_n) = experiment_success_mean(MPGSA_dcKFan.times, MPGSA_dcKFan.success);
+time.MPGSA_dcKFan_max(id_n) = experiment_success_mean(MPGSA_dcKFan_max.times, MPGSA_dcKFan_max.success);
 
 
 
 % sparsity
-sparsity.MPGSA_dcKFan(id_n) = mean(MPGSA_dcKFan.sparse);
-sparsity.MPGSA_dcKFan_max(id_n) = mean(MPGSA_dcKFan_max.sparse);
+sparsity.MPGSA_dcKFan(id_n) = experiment_success_mean(MPGSA_dcKFan.sparse, MPGSA_dcKFan.success);
+sparsity.MPGSA_dcKFan_max(id_n) = experiment_success_mean(MPGSA_dcKFan_max.sparse, MPGSA_dcKFan_max.success);
 
 %% print out the average result
 fid = 1;

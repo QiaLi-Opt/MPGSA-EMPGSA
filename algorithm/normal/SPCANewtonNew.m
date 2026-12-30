@@ -7,7 +7,6 @@ properties
     B
     mu
     algname
-    Sv
     manifold
     retraction
     maxcg_iter
@@ -17,6 +16,8 @@ properties
     gX
     gY
     gU
+    primal_error
+    stationarity_error
     LS
 
     minGX_ind
@@ -107,7 +108,15 @@ methods
 
     function DzG = ehess(obj, X, Z)
         T = X + obj.U / obj.sigma;
-        E = (abs(T) <= obj.mu / obj.sigma);
+        threshold = obj.mu / obj.sigma;
+        E = abs(T) < threshold;
+        at_kink = threshold > 0 & abs(T) == threshold;
+        if any(at_kink(:))
+            % Use one tangent perturbation for all entries on the threshold.
+            stream = RandStream('mt19937ar','Seed',0);
+            V = obj.manifold.proj(X,randn(stream,size(X)));
+            E(at_kink) = T(at_kink).*V(at_kink) < 0;
+        end
         BX = obj.B * X;
         AX = obj.A * X;
         traceXAX = sum(sum(X.*(AX)));
@@ -126,50 +135,53 @@ methods
         H = obj.manifold.ehess2rhess(X, obj.egrad(X), obj.ehess(X, Z), Z);
     end
 
-    function [Z, norm_res, it, flag, eig_min] = solve_newton_system_cg(obj, X, G, max_iter, tol, regularizer)
-        metric = @(U, V) sum(sum(U .* V));
+
+    function [Z, norm_res, it, status, eig_min] = solve_newton_system_cg(obj, X, G, max_iter, tol, regularizer)
         Z = zeros(size(G));
         R = G;
         P = -R;
-        eig_min = 1e10;
-        flag = 1;
-
-        for it = 1:max_iter
-            norm_rr = metric(R, R);
-            if sqrt(norm_rr) < tol
+        eig_min = inf;
+        status = 'iteration_limit';
+        applied_steps = 0;
+        it = 0;
+        for k = 1:max_iter
+            norm_rr = sum(R.^2,'all');
+            if sqrt(norm_rr) <= tol
                 break;
             end
-
-            Hp = obj.rhess(X, P) + regularizer * P;
-            norm_pp = metric(P, P);
-            norm_pHp = metric(P, Hp);
-            eig_min = min(eig_min, norm_pHp / norm_pp);
-
-            % find small, or negative direction
-            if norm_pHp < 1.0e-6 * norm_pp
-                flag = 1;
-                if norm_pHp < -1.0e-6 * norm_pp 
-                    if obj.verbose
-                        fprintf(' CG, Find Non-PSD\n');
-                    end
-                    flag = 0;
-                else
-                    if obj.verbose
-                        fprintf(' CG, Term\n');
-                    end
-                    flag = -1;
-                end
+            it = k;
+            Hp = obj.rhess(X,P) + regularizer * P;
+            norm_pp = sum(P.^2,'all');
+            norm_pHp = sum(P.*Hp,'all');
+            curvature = norm_pHp/norm_pp;
+            if ~isfinite(curvature) || ~isfinite(norm_rr)
+                status = 'nonfinite';
                 break;
             end
-
-            alpha = norm_rr / norm_pHp;
-            Z = Z + alpha * P;
-            R = alpha * Hp + R;
-            beta = metric(R, R) / norm_rr;
-            P = beta * P - R;
+            eig_min = min(eig_min,curvature);
+            if curvature <= 0
+                status = 'negative_curvature';
+                break;
+            elseif curvature < 1e-6
+                status = 'small_curvature';
+                break;
+            end
+            step = norm_rr/norm_pHp;
+            Z = Z + step*P;
+            R = R + step*Hp;
+            applied_steps = applied_steps+1;
+            P = (sum(R.^2,'all')/norm_rr)*P - R;
         end
-
-        norm_res = sqrt(norm_rr);
+        if applied_steps == 0
+            norm_res = norm(G,'fro');
+        else
+            norm_res = norm(obj.rhess(X,Z)+regularizer*Z+G,'fro');
+        end
+        if ~isfinite(norm_res)
+            status = 'nonfinite';
+        elseif norm_res <= tol && strcmp(status,'iteration_limit')
+            status = 'converged';
+        end
     end
 
     function ret = alm_cost(obj, X, sigma, u)
@@ -189,187 +201,189 @@ methods
         G = obj.alm_costgrad(X, sigma, u);
     end
 
-    function obj = subopt_newton(obj, sigma, u)
+
+    function [obj, status] = subopt_newton(obj, sigma, u)
         obj.SSN_number = obj.SSN_number + 1;
-        cost = @(X) obj.alm_cost(X, sigma, u);
-        g_cost = @(X) obj.alm_costgrad(X, sigma, u);
-        cost_and_grad = @(X) obj.alm_cost_costgrad(X, sigma, u);
-
-        if obj.iter_num == 1
-            X = zeros([obj.n, obj.r]);
-            r = obj.r;
-            X(1:r, 1:r) = eye(r);
-        else
-            X = obj.X;
+        cost = @(X) obj.alm_cost(X,sigma,u);
+        gradient = @(X) obj.manifold.proj(X,obj.alm_costgrad(X,sigma,u));
+        cost_and_grad = @(X) obj.alm_cost_costgrad(X,sigma,u);
+        X = obj.X;
+        gX = gradient(X);
+        if norm(gX,'fro') > obj.feps
+            X = obj.first_order(X,cost_and_grad,max(obj.gradnorm,obj.feps));
+            gX = gradient(X);
         end
 
-        if obj.verbose
-            fprintf('=== Find initial point ===\n');
-        end
-        problem.M = obj.manifold;
-        problem.cost = cost;
-        problem.egrad = g_cost;
-
-        % checkgradient(problem);
-
-        gX = obj.manifold.proj(X, g_cost(X));
-
-        if sqrt(sum(sum(gX .^ 2))) > obj.feps
-            x_init = obj.X;
-
-            options_sd.maxiter = obj.maxinner_iter;
-            if obj.iter_num < 5
-                options_sd.maxiter = options_sd.maxiter * 3;
-            end
-            options_sd.tolgradnorm = max(obj.gradnorm, obj.feps);
-            options_sd.verbosity = obj.verbose;
-
-            options_sd.record = 0;
-            options_sd.mxitr = options_sd.maxiter;
-            options_sd.gtol = options_sd.tolgradnorm;
-            options_sd.xtol = 1.0e-20;
-            options_sd.ftol = 1.0e-20;
-
-%            Lu = (obj.Sv + obj.sigma) ^ 2 * 2; % + obj.sigma ^ 2;
-            Lu = obj.Sv ^ 2 + obj.sigma;
-            gfhandle = @(X) obj.manifold.proj(X, g_cost(X));
-
-            [X, info] = OptStiefelGBB(x_init, cost_and_grad, options_sd);
-            if obj.verbose
-                fprintf('\nOptM: obj: %7.6e, itr: %d, nfe: %d, norm(XT*X-I): %3.2e \n', ...
-                        info.fval, info.itr, info.nfe, norm(X'*X - eye(obj.r), 'fro') );
-            end
-        end
-
-        gX = obj.manifold.proj(X, g_cost(X));
-
-        if obj.iter_num <= 1 || (sqrt(sum(sum(gX .^ 2))) > obj.feps && obj.record.is_newton(obj.iter_num-1) == 0)
-            obj.record.is_newton = [obj.record.is_newton 0];
-            obj.X = X;
-            return
-        end
-
-        X_old = X;
-
-        if obj.verbose
-            fprintf('=== Second-order algorithm ===\n');
-            fprintf('    #%d, |gX|_2 = %g, cost = %g, norm_rr = N/A, alpha = N/A \n', 0, sqrt(sum(sum(gX .^ 2))), cost(X));
-        end
-
-        cur_regularizer = obj.cg_regularizer;
-        newton_flag = 0;
-
+        status = 'inner_tolerance';
+        used_newton = false;
+        search_failed = false;
+        search_mode = obj.LS;
+        regularizer = obj.cg_regularizer;
         for it = 1:obj.maxnewton_iter
-            gX_norm = sqrt(sum(sum(gX .^ 2)));
-            if gX_norm < obj.gradnorm
-            %if gX_norm < 1e-2
+            grad_norm = norm(gX,'fro');
+            if grad_norm <= obj.gradnorm || ~isfinite(grad_norm)
                 break;
             end
 
-            [Z, norm_rr, it_newton, cg_flag, cg_eigmin] = obj.solve_newton_system_cg(X, gX, obj.maxcg_iter, min(1.0e-5, obj.gradnorm), cur_regularizer);
-            %[Z, norm_rr, it_newton, cg_flag, cg_eigmin] = obj.solve_newton_system_cg(X, gX, obj.maxcg_iter, 5e-4, cur_regularizer);
-
-            lower_eig = -1.5 * min(cg_eigmin - cur_regularizer - 1.0e-5, 0);
-
-            if cg_flag == -1 || norm_rr > 1.0e4 || isnan(sum(sum(abs(gX))))
-                X = X_old;
-                obj.feps = obj.feps * 0.8;
-                break;
+            cg_status = 'iteration_limit';
+            for retry = 1:3
+                [Z,~,~,cg_status,eig_min] = obj.solve_newton_system_cg( ...
+                    X,gX,obj.maxcg_iter,min(1e-5,obj.gradnorm),regularizer);
+                switch cg_status
+                    case 'negative_curvature'
+                        obj.record.cg_negative_curvature = obj.record.cg_negative_curvature+1;
+                    case 'small_curvature'
+                        obj.record.cg_small_curvature = obj.record.cg_small_curvature+1;
+                    case 'iteration_limit'
+                        obj.record.cg_iteration_limits = obj.record.cg_iteration_limits+1;
+                end
+                if ~ismember(cg_status,{'negative_curvature','small_curvature'})
+                    break;
+                end
+                if retry < 3
+                    regularizer = max(2*regularizer,1.5*(regularizer-eig_min+1e-5));
+                end
             end
 
-            % update next initial cg_regularizer
-            if cg_flag == 1 && ~newton_flag
-                newton_flag = 1;
-                decay_factor = 0.8;
-                obj.cg_regularizer = max(lower_eig, obj.cg_regularizer * decay_factor);
-            end
-
-            prev_regularizer = cur_regularizer;
-            if cg_flag <= 0
-                cur_regularizer = cur_regularizer * 2;
-                obj.cg_regularizer = max(obj.cg_regularizer, cur_regularizer);
-                continue;
+            if strcmp(cg_status,'converged')
+                if ~used_newton
+                    obj.cg_regularizer = max(1e-6,0.8*regularizer);
+                end
+                regularizer = max(1e-6,0.7*regularizer);
+                used_newton = true;
             else
-                cur_regularizer = cur_regularizer * 0.7;
-            end
-            cur_regularizer = max(lower_eig, cur_regularizer);
-
-            prev_X = X;
-            alpha = 1.0;
-
-            alpha_thres = 1.0e-4;
-            tX = obj.retraction(X, Z);
-            if obj.LS == 2
-                while sum(sum(obj.manifold.proj(tX, g_cost(tX)).^2)) > (1 - 0.1 * alpha) * sum(sum(gX.^2)) && alpha > alpha_thres
-                    alpha = alpha * 0.5;
-                    tX = obj.retraction(X, alpha * Z);
-                    obj.num_linesearch = obj.num_linesearch + 1;
-                end
-            else
-                lgX = sum(sum(obj.manifold.proj(X, g_cost(X)) .* Z));
-                sqZ = sum(sum(Z .* Z));
-                if -lgX < 1.0e-3 * (sqZ ^ 1.025) 
-                    Z = -obj.manifold.proj(X, g_cost(X));
-                end
-                while cost(tX) > cost(X) + 0.1 * alpha * lgX && alpha > alpha_thres
-                    alpha = alpha * 0.5;
-                    tX = obj.retraction(X, alpha * Z);
-                    obj.num_linesearch = obj.num_linesearch + 1;
-                end
+                Z = -gX;
+                obj.record.cg_gradient_steps = obj.record.cg_gradient_steps+1;
             end
 
-            X = tX;
-            gX = obj.manifold.proj(X, g_cost(X));
-
-            if obj.verbose
-                fprintf('    #%d, |gX|_2 = %g, cost = %g, norm_rr = %g, cg_iter = %d, regularizer = %g, eigmin = %g, alpha = %g \n',...
-                    it + 1, sqrt(sum(sum(gX.^2))), cost(X), norm_rr, it_newton, prev_regularizer, cg_eigmin, alpha);
+            slope = sum(gX.*Z,'all');
+            norm_z = norm(Z,'fro');
+            if search_mode == 1 && -slope < min(1,1e-3*norm_z^0.05)*norm_z^2
+                Z = -gX;
+                slope = -grad_norm^2;
+                obj.record.ls1_gradient_steps = obj.record.ls1_gradient_steps+1;
             end
-            if alpha < alpha_thres
+            [candidate,candidate_gradient,ls_status,reductions] = ...
+                obj.line_search(X,gX,Z,slope,cost,gradient,search_mode);
+            obj.num_linesearch = obj.num_linesearch+reductions;
+            if strcmp(ls_status,'failed')
+                obj.record.line_search_failures = obj.record.line_search_failures+1;
+                search_failed = true;
+                obj.feps = 0.95*obj.feps;
                 break;
             end
+            X = candidate;
+            gX = candidate_gradient;
+            if strcmp(ls_status,'ls2_limit')
+                obj.record.ls2_limit_acceptances = obj.record.ls2_limit_acceptances+1;
+                obj.feps = 0.95*obj.feps;
+                % Continue this subproblem with objective decrease after LS-II exhaustion.
+                search_mode = 1;
+                regularizer = max(regularizer,obj.cg_regularizer);
+            end
         end
 
-        if obj.verbose
-            fprintf('    Newton iter #%d, |gX|_2 = %g\n', it, sqrt(sum(sum(gX.^2))));
+        if norm(gX,'fro') > obj.gradnorm
+            X = obj.first_order(X,cost_and_grad,obj.gradnorm,obj.maxinner_iter_lim);
+            gX = gradient(X);
         end
-        if it < obj.maxnewton_iter
-            obj.record.is_newton = [obj.record.is_newton 1];
-        else
-            if obj.verbose
-                fprintf('    Failed Newton!\n')
-            end
-            obj.record.is_newton = [obj.record.is_newton 0];
-            obj.feps = obj.feps * 0.5;
+        grad_norm = norm(gX,'fro');
+        obj.record.last_subproblem_norm = grad_norm;
+        obj.record.last_subproblem_tol = obj.gradnorm;
+        if all(isfinite(X(:))) && isfinite(grad_norm) && grad_norm <= obj.gradnorm
+            obj.X = X;
+            status = 'converged';
+        elseif ~isfinite(grad_norm) || any(~isfinite(X(:)))
+            status = 'nonfinite_subproblem';
+        elseif search_failed
+            status = 'line_search_failed';
         end
-        obj.X = X;
+        obj.record.is_newton(end+1) = used_newton;
     end
 
+    function X = first_order(obj,X,cost_and_grad,gtol,max_steps)
+        if nargin < 5
+            max_steps = obj.maxinner_iter;
+            if obj.iter_num < 5
+                max_steps = 3*max_steps;
+            end
+        end
+        options_sd.mxitr = max_steps;
+        options_sd.gtol = gtol;
+        options_sd.verbosity = obj.verbose;
+        options_sd.record = 0;
+        options_sd.xtol = 1e-20;
+        options_sd.ftol = 1e-20;
+        X = OptStiefelGBB(X,cost_and_grad,options_sd);
+    end
+
+    function [candidate,candidate_gradient,status,reductions] = line_search(obj,X,gX,Z,slope,cost,gradient,search_mode)
+        candidate = X;
+        candidate_gradient = gX;
+        status = 'failed';
+        max_reductions = floor(log2(1/1e-4));
+        if search_mode == 1
+            current_cost = cost(X);
+        else
+            current_norm = norm(gX,'fro');
+        end
+        for reductions = 0:max_reductions
+            alpha = 0.5^reductions;
+            trial = obj.retraction(X,alpha*Z);
+            if any(~isfinite(trial(:)))
+                continue;
+            end
+            trial_gradient = gradient(trial);
+            if any(~isfinite(trial_gradient(:)))
+                continue;
+            end
+            if search_mode == 1
+                trial_cost = cost(trial);
+                if isfinite(trial_cost) && trial_cost <= current_cost + 0.1*alpha*slope
+                    candidate = trial;
+                    candidate_gradient = trial_gradient;
+                    status = 'accepted';
+                    return;
+                end
+            else
+                candidate = trial;
+                candidate_gradient = trial_gradient;
+                if norm(trial_gradient,'fro') <= (1-0.2*alpha)*current_norm
+                    status = 'accepted';
+                    return;
+                end
+                status = 'ls2_limit';
+            end
+        end
+    end
+
+
     function obj = update(obj)
-        obj.gradnorm = max(obj.gradnorm_min, obj.gradnorm_decay.^obj.iter_num);
+        obj.gradnorm = max(obj.gradnorm_min,obj.gradnorm_decay^obj.iter_num);
         if obj.iter_num > 2
-            gap_U = sqrt(sum(sum(obj.gU .^ 2)));
-            gap_X = sqrt(sum(sum(obj.gX .^ 2)));
-            obj.gradnorm = max(obj.gradnorm_min, min(obj.gradnorm, gap_U * 5));
+            obj.gradnorm = max(obj.gradnorm_min,min(obj.gradnorm,5*norm(obj.gU,'fro')));
         end
         t0 = tic;
-        obj = obj.subopt_newton(obj.sigma, obj.U);
+        [obj,inner_status] = obj.subopt_newton(obj.sigma,obj.U);
         obj.SSN_SingleTime(end+1) = toc(t0);
-        obj.Y = obj.l1_prox(obj.X + obj.U / obj.sigma, obj.mu / obj.sigma);
-        obj.U = obj.U + obj.sigma * (obj.X - obj.Y);
+        if ~strcmp(inner_status,'converged')
+            obj.record.stop_reason = inner_status;
+            return;
+        end
+        obj.Y = obj.l1_prox(obj.X + obj.U/obj.sigma,obj.mu/obj.sigma);
+        obj.U = obj.U + obj.sigma*(obj.X-obj.Y);
         obj = obj.KKT();
-        residual = max(max(abs(obj.X - obj.Y)));
-        L = -0.5 * log10(sum(sum(obj.gX.^2))) + 0.5 * log10(sum(sum(obj.gU.^2)));
-        if residual >= obj.tau * obj.residual && L > -1.4 || L > 0.4
-            obj.sigma = obj.sigma * obj.sigma_factor;
-            obj.sigma = max(obj.sigma, sum(sum(obj.U.^2))^0.51);
+        residual = max(abs(obj.gU),[],'all');
+        L = log10(norm(obj.gU,'fro'))-log10(norm(obj.gX,'fro'));
+        if (residual >= obj.tau*obj.residual && L > -1.4) || L > 0.4
+            obj.sigma = max(obj.sigma*obj.sigma_factor,norm(obj.U,'fro')^1.02);
         end
 
-        obj.residual = residual;
-        obj.iter_num = obj.iter_num + 1;
-        if obj.record.gX(end) < obj.minGX
+        obj.iter_num = obj.iter_num+1;
+        gx_error = max(abs(obj.gX),[],'all');
+        if gx_error < obj.minGX
             obj.minGX_ind = obj.iter_num;
-            obj.minGX = obj.record.gX(end);
+            obj.minGX = gx_error;
             obj.rec_X = obj.X;
             obj.rec_Y = obj.Y;
             obj.rec_U = obj.U;
@@ -378,82 +392,82 @@ methods
             obj.rec_gradnorm = obj.gradnorm;
         end
 
-        % ==== safeguard ====
         if obj.iter_num > 5
-            if obj.record.gX(end) > obj.minGX * 50 || obj.iter_num - obj.minGX_ind > 15 || L < -2.0
-                obj.rec_c = obj.rec_c + 1;
+            if gx_error > 50*obj.minGX || obj.iter_num-obj.minGX_ind > 15 || L < -2
+                obj.rec_c = obj.rec_c+1;
             end
             if obj.rec_c > 8 && obj.maxinner_iter < obj.maxinner_iter_lim
                 obj.rec_c = 0;
-                obj.maxinner_iter = min(obj.maxinner_iter_lim, ceil(obj.maxinner_iter * 1.4));
+                obj.maxinner_iter = min(obj.maxinner_iter_lim,ceil(1.4*obj.maxinner_iter));
                 obj.X = obj.rec_X;
                 obj.Y = obj.rec_Y;
                 obj.U = obj.rec_U;
-                obj.sigma = obj.rec_sigma * 0.7;
+                obj.sigma = 0.7*obj.rec_sigma;
                 obj.cg_regularizer = obj.rec_cg_regularizer;
                 obj.gradnorm = obj.rec_gradnorm;
-                if obj.verbose
-                    fprintf(' --> maxinner_iter = %d', obj.maxinner_iter);
-                end
+                obj = obj.KKT();
+                obj.record.rollbacks = obj.record.rollbacks+1;
             end
         end
-
+        obj.residual = max(abs(obj.gU),[],'all');
+        obj = obj.record_iteration();
     end
 
+
     function obj = KKT(obj)
-        %obj.gX = -2 * obj.AtA_mul(obj.X) + obj.U;
-        obj.gX = obj.trr_grad(obj.X) + obj.U;
-        obj.gX = obj.manifold.proj(obj.X, obj.gX) / (sqrt(sum(sum(obj.X.^2))) + 1);
-        zero_Y = (abs(obj.Y) < 1.0e-6);
-        % zero_Y = (abs(obj.Y) < 1.0e-5);
-
-        obj.gY = (1 - zero_Y) .* (obj.mu * sign(obj.Y) - obj.U) - zero_Y .* obj.l1_prox(obj.U, obj.mu);
-        obj.gY = obj.gY / (sqrt(sum(sum(obj.Y.^2))) + 1);
-        obj.gU = obj.X - obj.Y;
-        %obj.sparse = sum(sum(abs(obj.X) < 1.0e-6)) / (obj.n * obj.r);
-        obj.sparse = sum(sum(abs(obj.X) <= 1.0e-5)) / (obj.n * obj.r);
+        x_scale = 1+norm(obj.X,'fro');
+        y_scale = 1+norm(obj.Y,'fro');
+        obj.gX = obj.manifold.proj(obj.X,obj.trr_grad(obj.X)+obj.U)/x_scale;
+        zero_Y = obj.Y == 0;
+        obj.gY = (obj.mu*sign(obj.Y)-obj.U);
+        obj.gY(zero_Y) = -obj.l1_prox(obj.U(zero_Y),obj.mu);
+        obj.gY = obj.gY/y_scale;
+        obj.gU = obj.X-obj.Y;
+        obj.primal_error = max(abs(obj.gU),[],'all')/max(x_scale,y_scale);
+        obj.stationarity_error = max(abs(obj.gX),[],'all')+max(abs(obj.gY),[],'all');
+        obj.sparse = nnz(abs(obj.X) <= 1e-5)/(obj.n*obj.r);
         obj.loss = obj.objective(obj.X);
-        obj.record.gX = [ obj.record.gX max(max(abs(obj.gX))) ];
-        obj.record.gY = [ obj.record.gY max(max(abs(obj.gY))) ];
-        obj.record.gU = [ obj.record.gU max(max(abs(obj.gU))) ];
-        obj.record.gradnorm = [ obj.record.gradnorm obj.gradnorm ];
-        obj.record.sigma = [ obj.record.sigma obj.sigma ];
-        obj.record.sparse = [ obj.record.sparse obj.sparse ];
-        obj.record.loss   = [ obj.record.loss obj.loss ];
-%         obj.record.time   = [ toc(tstart) ];
-        obj.record.SSN_number = obj.SSN_number;
-        obj.record.num_linesearch = obj.num_linesearch;
-        obj.record.SSN_SingleTime = obj.SSN_SingleTime;
+    end
 
-        if obj.verbose
-            fprintf('gX = %g, gY = %g, gU = %g, gradnorm = %g, loss = %g\n', ...
-                max(max(abs(obj.gX))), max(max(abs(obj.gY))), max(max(abs(obj.gU))), obj.gradnorm, obj.loss);
-        end
+    function obj = record_iteration(obj)
+        obj.record.gX(end+1) = max(abs(obj.gX),[],'all');
+        obj.record.gY(end+1) = max(abs(obj.gY),[],'all');
+        obj.record.gU(end+1) = max(abs(obj.gU),[],'all');
+        obj.record.primal_error(end+1) = obj.primal_error;
+        obj.record.stationarity_error(end+1) = obj.stationarity_error;
+        obj.record.gradnorm(end+1) = obj.gradnorm;
+        obj.record.sigma(end+1) = obj.sigma;
+        obj.record.sparse(end+1) = obj.sparse;
+        obj.record.loss(end+1) = obj.loss;
     end
 
     function obj = run(obj, tol)
         tstart = tic;
-        %for i = 1:300
+        i = 0;
         for i = 1:obj.maxiter
             obj = obj.update();
-            if obj.verbose
-                fprintf("Iter = %d, sigma = %g, gap = %g, sparse = %f, time = %f\n", i, obj.sigma, max(max(abs(obj.X - obj.Y))), obj.sparse, toc);
-            end
-            %if max(max(abs(obj.gU))) + max(max(abs(obj.gX))) < tol
-            if max(max(abs(obj.gU))) + max(max(abs(obj.gX))) < tol
+            if ~strcmp(obj.record.stop_reason,'maxiter')
                 break;
             end
-            % if obj.record.loss(end) <= obj.F_stop + 1e-7
-            %     break;
-            % end
+            if obj.primal_error <= tol && obj.stationarity_error <= tol
+                obj.record.stop_reason = 'converged';
+                break;
+            end
+        end
+        if isempty(obj.record.loss)
+            obj = obj.KKT();
+            obj = obj.record_iteration();
         end
         obj.time(end+1) = toc(tstart);
         obj.record.time = obj.time;
-        [fv, ind] = min(obj.record.gX);
-        %fprintf('%s:Iter ***  Fval *** CPU  **** sparsity *** opt_norm \n', obj.algname);
-        print_format = '%s:                %5.3f         %5.6e          %5.4f        %5.6f          %5d            %5d\n';
-        fprintf(1,print_format, obj.algname, i, obj.record.loss(end), obj.time(end), obj.record.sparse(end),obj.record.num_linesearch,obj.record.SSN_number);
         obj.record.iteration = i;
+        obj.record.SSN_number = obj.SSN_number;
+        obj.record.num_linesearch = obj.num_linesearch;
+        obj.record.SSN_SingleTime = obj.SSN_SingleTime;
+        obj.record.converged = strcmp(obj.record.stop_reason,'converged');
+        print_format = '%s:                %5.3f         %5.6e          %5.4f        %5.6f          %5d            %5d\n';
+        fprintf(1,print_format,obj.algname,i,obj.record.loss(end),obj.time(end), ...
+            obj.record.sparse(end),obj.num_linesearch,obj.SSN_number);
     end
 
     function obj = init_rand(obj,options)
@@ -463,14 +477,9 @@ methods
         obj.n = options.n;
         obj.r = options.p;
         obj.tau = options.tau;
-        obj.Sv = svds(full(obj.A), 1);
-        %obj.sigma = (obj.Sv ^ 2) * 3;
-        obj.sigma = 1.0;
-%         obj.Sv = svds(full(obj.B), 1);
-%         obj.sigma = 2 * abs(eigs(full(obj.B),1));
-%         obj.Sv = abs(eigs(full(obj.B),1));
-%         obj.sigma = 2 * obj.Sv;
+        obj.sigma = 1;
         obj.maxinner_iter = options.maxinner_iter;
+        obj.gradnorm = options.gradnorm_decay;
         obj.maxiter = options.maxiter;
         obj.maxinner_iter_lim = options.maxinner_iter * 4;
         obj.maxnewton_iter = options.maxnewton_iter;
@@ -514,7 +523,7 @@ methods
         if isfield(options, 'maxcg_iter')
             obj.maxcg_iter = options.maxcg_iter;
         else
-            obj.maxcg_iter = 100;
+            obj.maxcg_iter = 300;
         end
 
         if isfield(options, 'algname')
@@ -527,6 +536,20 @@ methods
         obj.record.gX = [];
         obj.record.gY = [];
         obj.record.gU = [];
+        obj.record.primal_error = [];
+        obj.record.stationarity_error = [];
+        obj.record.stop_reason = 'maxiter';
+        obj.record.converged = false;
+        obj.record.cg_negative_curvature = 0;
+        obj.record.cg_small_curvature = 0;
+        obj.record.cg_iteration_limits = 0;
+        obj.record.cg_gradient_steps = 0;
+        obj.record.ls1_gradient_steps = 0;
+        obj.record.ls2_limit_acceptances = 0;
+        obj.record.line_search_failures = 0;
+        obj.record.rollbacks = 0;
+        obj.record.last_subproblem_norm = inf;
+        obj.record.last_subproblem_tol = inf;
         obj.record.gradnorm = [];
         obj.record.sigma = [];
         obj.record.sparse = [];

@@ -36,6 +36,29 @@ $$
 
 The scripts for models (77) and (78) and for model (79) use identical training data, test data, and initial points in each corresponding trial.
 
+## Requirements and execution
+
+Run the experiment scripts from the repository root in MATLAB. The classification experiments use `mvnrnd` from Statistics and Machine Learning Toolbox. The constructed-instance experiment uses `quadprog` from Optimization Toolbox. The relevant Manopt, OptM, and LIBSVM sources are included in the repository.
+
+The included LIBSVM MEX binaries have the Windows `.mexw64` extension. On another platform, build the MATLAB interface by following [LIBSVM's MATLAB instructions](libsvm-3.33/matlab/README), and check that `which svmtrain` and `which svmpredict` resolve to LIBSVM. The experiment scripts add the required library directories.
+
+For example, from the repository root:
+
+```matlab
+entrance_compare_Experiment2
+% Or:
+entrance__4_classification_Experiment4
+entrance_nonsmooth_f_Experiment3
+```
+
+The two smooth experiment scripts use `eta = 1e-8`, and the nonsmooth experiment script uses `eta = 1e-7`.
+
+## Results
+
+MPGSA and EMPGSA return the last accepted iterate, its objective value, and the objective history. `flag_succ` indicates whether the solver met its stopping criterion. On failure, `stop_reason` explains why the run stopped. Sparsity counts entries with magnitude at most `1e-5` without changing the returned matrix.
+
+Experiment summaries report convergence counts and average MPGSA and EMPGSA results over successful runs. The classification scripts report the number of valid SVM results used for accuracy.
+
 ## Citation
 
 If you use this code in academic work, please cite the accompanying paper.
@@ -44,8 +67,12 @@ If you use this code in academic work, please cite the accompanying paper.
 
 ## Acknowledgments
 
-The semismooth Newton (SSN) solver in [SSN_subproblem](SSN_subproblem) is adapted from the [ManPG implementation](https://github.com/chenshixiang/ManPG) by Shixiang Chen, Shiqian Ma, Anthony Man-Cho So, and Tong Zhang, with minor modifications. We thank the authors for making their code available.
+The semismooth Newton (SSN) implementation in [SSN_subproblem](SSN_subproblem) and [misc/proximal_l1.m](misc/proximal_l1.m) are adapted from [ManPG](https://github.com/chenshixiang/ManPG), accompanying the work of Shixiang Chen, Shiqian Ma, Anthony Man-Cho So, and Tong Zhang. We thank the authors for making their code available.
+
+The repository also uses QETLAB's `kpNorm` by Nathaniel Johnston, triangular-indexing utilities by Bruno Luong, and the bundled Manopt, OptM, and LIBSVM packages. Their source attributions and license locations are recorded in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## License
 
-MIT
+The project authors license their original contributions, including the [ALMSN comparison implementation](algorithm/normal/SPCANewtonNew.m), under the [MIT License](LICENSE).
+
+Third-party components are distributed under the terms listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

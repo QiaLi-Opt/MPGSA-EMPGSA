@@ -1,251 +1,253 @@
-function [X_MPGSA_dcKFan_max, F_MPGSA_dcKFan_max,sparsity,time_MPGSA_dcKFan_max,iter,flag_succ,num_linesearch,mean_ssn, F , iteration, Vf_stop, SSN_num, inner_flag, num_inexact] = MPGSA_dcKFan_max(option)
-%% problem
-%  min   -tr(X^T A X)/tr(X^T B X) + mu * ||X||_1 - mu * ||X||_{(K)}
-%  s.t.  X^T X = I_p
-%
-%% Algorithm input and output
-%  * input:
-%     * option : provide the algorithm's parameters, matrices, tol and so on.
-%  * output
-%     * X_MPGSA_dcKFan_max : final value of X.
-%     * F_MPGSA_dcKFan_max : final value of objective funtion.
-%     * sparsity : final value of matrix sparsity, we set the elements which less than 1e-5 to 0.
-%     * time_MPGSA_dcKFan_max : the array of CPU cputime of algorithm.
-%     * iter : final iter.
-%     * flag_succ : judge for whether algorithm reach the convergence.
-%     * num_linesearch : count for the linesearch.
-%     * mean_ssn : count for the inner Semi-smooth-newton method.
-%     * iteration : the array of iteration of algorithm.
+function [X_MPGSA_dcKFan_max,F_MPGSA_dcKFan_max,sparsity,time_MPGSA_dcKFan_max,iter,flag_succ,num_linesearch,mean_ssn,F,iteration,Vf_stop,SSN_num,inner_flag,num_inexact,diagnostics] = MPGSA_dcKFan_max(option)
+% Minimize the sparse trace ratio on X'X = I.
+% Outputs 1:14 retain their original order; output 15 describes termination.
+% X is the unthresholded final feasible iterate; sparsity only counts entries.
 
-%% safety check
-if isfield(option,'phi_init')
-    [nX,pX] = size(option.phi_init);
-    if (option.n ~= nX) || (option.p ~= pX)
-        error('Mismatching dimension');
-    else
-        if nX <= pX
-            error('Dimension parameter n should not be smaller than p');
-        end
-    end
-else
-    error('Lack of initial matrix X');
+tstart = tic;
+mpgsa_validate_options(option, true, false, true);
+n = option.n;
+p = option.p;
+mu = option.mu;
+X = option.phi_init;
+[state,reason,message] = mpgsa_evaluate(option,X,true,false);
+if ~isempty(reason)
+    error('MPGSA:InvalidInitialObjective','%s',message);
 end
-
-
-%% initial points, parameter, dimension and matrices
-A = option.A;   B = option.B;  X = option.phi_init;
-p = option.p;   n = option.n;  mu = option.mu;
-BX = B*X;
-AX = A*X;
-
 maxiter = option.maxiter;
 tol = option.tol;
-type = option.type;
 inner_iter = option.inner_iter;
-inner_flag = 0;
-t_min = 1e-4; % minimum stepsize
+t_min = 1e-4;
 t_max = 5;
-%% sparse term selection
-
-%K= 0.01 * n;
-K = option.K;
-h1 = @(X) sum(mu.*sum(abs(X)));
-h2 = @(X) mu*kpNorm(abs(X(:)),K,1);
-
-%% method and parameter need for semi-smooth-newton method
-prox_fun = @(b,lambda,p) proximal_l1(b,lambda,p);
-Dn = sparse(DuplicationM(p));
-pDn = (Dn'*Dn)\Dn';
-num_inner = zeros(maxiter,1);
-opt_sub = num_inner;
-
-%% Lipschitz parameter
-if type == 1
-    L = 2*abs(eigs(full(B),1));
-    %  L=2*abs(eigs(B,1));
-else
-    L = 2*(svds(full(B),1))^2;
-end
-
-%% record the initial function value F_0, times, iteration
-traceXAX = sum(sum(X.*(AX)));
-traceXBX = sum(sum(X.*(BX)));
-
-F = [-traceXAX / traceXBX + h1(X) - h2(X)]; tstart = tic; time_MPGSA_dcKFan_max = [0];   iteration = [0];
-
-%% some count parameter
+alpha = 1;
+F = state.F;
+times = 0;
+iteration = 0;
+iter = 0;
 num_linesearch = 0;
 num_inexact = 0;
-
-%% linesearch parameter and initial t
-
-alpha = 1;
-%eta = 1e-14;
-%eta = 1e-7;
-eta = option.eta;
-
-SSN_num = 0;
+diagnostics = mpgsa_initial_diagnostics();
+prox_fun = @(b,lambda,p) proximal_l1(b,lambda,p);
+% The large-p SSN path uses matrix-free CG and does not need duplication maps.
+if p < 15
+    Dn = sparse(DuplicationM(p));
+    pDn = (Dn'*Dn)\Dn';
+else
+    Dn = [];
+    pDn = [];
+end
+Lam = zeros(p);
 X_old = zeros(n,p);
-dX_old = zeros(n, p);
-t = 1 / L;
-%% main problem
+dX_old = zeros(n,p);
+can_iterate = true;
+try
+    if option.type == 1
+        L = 2*abs(eigs(full(option.B),1));
+    else
+        L = 2*(svds(full(option.B),1))^2;
+    end
+catch exception
+    can_iterate = false;
+    diagnostics.stop_reason = 'initialization_failed';
+    diagnostics.failure_stage = 'step_size';
+    diagnostics.failure_message = exception.message;
+end
+if can_iterate && (~isreal(L) || ~isfinite(L) || L <= 0)
+    can_iterate = false;
+    diagnostics.stop_reason = 'nonfinite';
+    diagnostics.failure_stage = 'step_size';
+    diagnostics.failure_message = 'The initial Lipschitz step size is invalid.';
+end
+if can_iterate
+    t = 1/L;
+end
+
+if can_iterate && maxiter > 0
 for iter = 1:maxiter
-    % gradient of function except for sparse term
-    %%{
-    dX = 2 * traceXAX * BX / traceXBX^2;
-    %dX = (2 * traceXAX * BX - 2 * AX * traceXBX) / traceXBX^2;
-    delta_X = X - X_old;
-    delta_dX = dX - dX_old;
+    [smoothGrad,reason,message,dX] = mpgsa_gradient(option,state,false);
+    if ~isempty(reason)
+        diagnostics.stop_reason = reason;
+        diagnostics.failure_stage = 'gradient';
+        diagnostics.failure_message = message;
+        break;
+    end
+    delta_X = X-X_old;
+    delta_dX = dX-dX_old;
     a = sum(sum(delta_X.*delta_X));
     b = abs(sum(sum(delta_X.*delta_dX)));
+    if any(~isfinite(dX(:))) || ~isfinite(a) || ~isfinite(b)
+        diagnostics.stop_reason = 'nonfinite';
+        diagnostics.failure_stage = 'step_size';
+        diagnostics.failure_message = 'The BB step-size data are not finite.';
+        break;
+    end
     if iter == 1
-        denom = traceXAX * L;
+        denom = state.f*L;
         if isfinite(denom) && denom > 0
-            t = max(t_min, min(t_max, 2*traceXBX^2/denom));
+            t = max(t_min,min(t_max,2*state.g^2/denom));
         else
             t = t_max;
         end
     elseif b ~= 0
-        t = max(t_min, min(t_max, a/b));
+        t = max(t_min,min(t_max,a/b));
     else
         t = t_max;
     end
     dX_old = dX;
-    %}
-    smoothGrad = 2 * traceXAX * BX / traceXBX^2 - 2 * AX / traceXBX;
-    [branchRows, branchSigns, branchGaps] = empgsa_signed_branches(X,K,mu,eta,smoothGrad);
-
-    %% subproblem
-    if alpha < t_min || num_inexact > 10
-        inner_tol = 1e-7 * max(5e-16, min(1e-14,1e-5*tol*t^2)); % subproblem inexact;
-    else
-        inner_tol = 1e-7 * max(1e-13, min(1e-11,1e-3*tol*t^2));
-    end
-
+    [branchRows,branchSigns,branchGaps] = empgsa_signed_branches(X,option.K,mu,option.eta,smoothGrad);
     len_i_Aeta = size(branchRows,1);
+    diagnostics.last_branch_count = len_i_Aeta;
+    activeRows = find(branchGaps == 0);
+    if len_i_Aeta == 0 || isempty(activeRows)
+        diagnostics.stop_reason = 'invalid_branch_set';
+        diagnostics.failure_stage = 'subproblem';
+        diagnostics.failure_message = 'No exact active branch is available for the stopping test.';
+        break;
+    end
+    if alpha < t_min || num_inexact > 10
+        inner_tol = 1e-7*max(5e-16,min(1e-14,1e-5*tol*t^2));
+    else
+        inner_tol = 1e-7*max(1e-13,min(1e-11,1e-3*tol*t^2));
+    end
     psi_Aeta = zeros(1,len_i_Aeta);
-    PY = [];
+    PY = zeros(n,p,len_i_Aeta);
+    directionNormSquared = zeros(len_i_Aeta,1);
+    all_ok = true;
     for i = 1:len_i_Aeta
         indices = branchRows(i,:);
         selectedValues = reshape(X(indices),1,[]);
-        psi_Aeta(i) = mu * sum(branchSigns(i,:) .* selectedValues);
+        psi_Aeta(i) = mu*sum(branchSigns(i,:).*selectedValues);
         psi_subgrad = zeros(n,p);
         psi_subgrad(indices) = branchSigns(i,:);
-        f_diff = smoothGrad - mu * psi_subgrad;
+        f_diff = smoothGrad-mu*psi_subgrad;
+        % Preserve first-iteration zero starts and subsequent branch warm starts.
         if iter == 1
-            [PY(:,:,i),num_inner(iter),Lam, opt_sub(iter),in_flag] = Semi_newton_matrix(n,p,X,t,X-t*f_diff,mu*t,inner_tol,prox_fun,inner_iter,zeros(p),Dn,pDn);
+            Lam0 = zeros(p);
         else
-            [PY(:,:,i),num_inner(iter),Lam, opt_sub(iter),in_flag] = Semi_newton_matrix(n,p,X,t,X-t*f_diff,mu*t,inner_tol,prox_fun,inner_iter,Lam,Dn,pDn);
+            Lam0 = Lam;
         end
-        SSN_num = SSN_num + 1;
-        if in_flag == 1   % subprolem not exact.
-            inner_flag = 1 + inner_flag;
+        [branchPY,Lam,diagnostics,ok,reason] = mpgsa_checked_ssn(n,p,X,t,X-t*f_diff,mu*t,inner_tol,prox_fun,inner_iter,Lam0,Dn,pDn,diagnostics);
+        if ~ok
+            all_ok = false;
+            diagnostics.stop_reason = reason;
+            diagnostics.failure_stage = 'subproblem';
+            break;
         end
+        PY(:,:,i) = branchPY;
+        directionNormSquared(i) = norm(branchPY-X,'fro')^2;
+        if ~isfinite(directionNormSquared(i))
+            all_ok = false;
+            diagnostics.stop_reason = 'nonfinite';
+            diagnostics.failure_stage = 'residual';
+            diagnostics.failure_message = 'A branch direction is not finite.';
+            break;
+        end
+    end
+    if ~all_ok
+        break;
+    end
+    % Exact active representatives recover the maximum over the full active set.
+    activeNormSquared = max(directionNormSquared(activeRows));
+    scaledResidual = activeNormSquared/t^2;
+    if ~isfinite(scaledResidual)
+        diagnostics.stop_reason = 'nonfinite';
+        diagnostics.failure_stage = 'residual';
+        diagnostics.failure_message = 'The outer stopping residual is not finite.';
+        break;
+    end
+    diagnostics.residual_valid = true;
+    diagnostics.last_residual_norm = sqrt(activeNormSquared);
+    diagnostics.last_residual_scaled_squared = scaledResidual;
+    diagnostics.last_residual_step_size = t;
+    diagnostics.last_residual_iteration = iteration(end);
+    if scaledResidual < tol
+        diagnostics.stop_reason = 'converged';
+        break;
     end
 
     alpha = 1;
-    F_trial_vector = zeros(len_i_Aeta, 1);
-    F_V_vector = zeros(len_i_Aeta, 1);
-    F_line = zeros(len_i_Aeta, 1);
-    Z = zeros(n, p, len_i_Aeta);
-    %% retraction based on polor decomposition
-    for i = 1:len_i_Aeta
-        [U, SIGMA, S] = svd(PY(:,:,i)'*PY(:,:,i));   SIGMA =diag(SIGMA);    Z(:,:,i) = PY(:,:,i)*(U*diag(sqrt(1./SIGMA))*S');
-        BZ = B*Z(:,:,i);
-        AZ = A*Z(:,:,i);
-        traceZAZ = sum(sum(Z(:,:,i).* AZ));
-        traceZBZ = sum(sum(Z(:,:,i).* BZ));
-        F_trial_vector(i) = -(traceZAZ/traceZBZ) + h1(Z(:,:,i)) - h2(Z(:,:,i));
-        F_V_vector(i) = F_trial_vector(i) + (alpha/(4*t))*norm(PY(:,:,i)-X,'fro')^2;
-        F_line(i) = -(traceXAX/traceXBX) + h1(X) - psi_Aeta(i) - (alpha/(4*t))*norm(PY(:,:,i)-X,'fro')^2;
-    end
-    
-
-    [~,i_hat] = min(F_V_vector);
-    F_trial = F_trial_vector(i_hat);
-    D_i_hat = PY(:,:,i_hat)-X;
-    normDsquared=norm(D_i_hat,'fro')^2;
-    % Exact active representatives recover the maximum over the full active set.
-    activeRows = find(branchGaps == 0);
-    activeDirectionNorms = zeros(numel(activeRows),1);
-    for j = 1:numel(activeRows)
-        activeDirectionNorms(j) = norm(PY(:,:,activeRows(j))-X,'fro')^2;
-    end
-    activeNormSquared = max(activeDirectionNorms);
-    if ~isempty(activeNormSquared) && activeNormSquared/t^2 < tol
-        normDsquared = activeNormSquared;
-        time_MPGSA_dcKFan_max(end) = toc(tstart);
-        break;
-    end
-    %% linesearch
-    while (F_trial > min(F_line) - (1/(4*t*alpha))*normDsquared)
-        % linesearch stepsize
-        alpha = 0.5*alpha;
-        
-        linesearch_flag = 1;
-        num_linesearch = num_linesearch+1;
-        if alpha<t_min
-            num_inexact = num_inexact + 1;
+    accepted = false;
+    F_V_vector = zeros(len_i_Aeta,1);
+    branch_base = state.F_without_h2-psi_Aeta(:);
+    while true
+        branch_penalty = (1/(4*t*alpha))*directionNormSquared;
+        F_line = branch_base-branch_penalty;
+        trials_ok = true;
+        best_model = Inf;
+        for i = 1:len_i_Aeta
+            [branchZ,reason,message] = mpgsa_polar(PY(:,:,i));
+            if ~isempty(reason)
+                trials_ok = false;
+                diagnostics.stop_reason = reason;
+                diagnostics.failure_stage = 'retraction';
+                diagnostics.failure_message = message;
+                break;
+            end
+            [trial,reason,message] = mpgsa_evaluate(option,branchZ,true,false);
+            if ~isempty(reason)
+                trials_ok = false;
+                diagnostics.stop_reason = reason;
+                diagnostics.failure_stage = 'trial_objective';
+                diagnostics.failure_message = message;
+                break;
+            end
+            F_V_vector(i) = trial.F+branch_penalty(i);
+            if i == 1 || F_V_vector(i) < best_model
+                best_model = F_V_vector(i);
+                i_hat = i;
+                selected_X = branchZ;
+                selected_state = trial;
+            end
+        end
+        if ~trials_ok
             break;
         end
-        %% retraction based on polor decomposition
-        for i = 1:len_i_Aeta
-            PY(:,:,i) = X + 0.5 * (PY(:,:,i) - X);
-            [U, SIGMA, S] = svd(PY(:,:,i)'*PY(:,:,i));   SIGMA =diag(SIGMA);    Z(:,:,i) = PY(:,:,i)*(U*diag(sqrt(1./SIGMA))*S');
-            BZ = B*Z(:,:,i);
-            AZ = A*Z(:,:,i);
-            traceZAZ = sum(sum(Z(:,:,i).* AZ));
-            traceZBZ = sum(sum(Z(:,:,i).* BZ));
-            F_trial_vector(i) = -(traceZAZ/traceZBZ) + h1(Z(:,:,i)) - h2(Z(:,:,i));
-            F_V_vector(i) = F_trial_vector(i) + (1/(4*t*alpha))*norm(PY(:,:,i)-X,'fro')^2;
-            F_line(i) = -(traceXAX/traceXBX) + h1(X) - psi_Aeta(i) - (1/(4*t*alpha))*norm(PY(:,:,i)-X,'fro')^2;
+        if any(~isfinite(F_V_vector)) || any(~isfinite(F_line))
+            diagnostics.stop_reason = 'nonfinite';
+            diagnostics.failure_stage = 'line_search';
+            diagnostics.failure_message = 'The line-search model is not finite.';
+            break;
         end
-
-        [~,i_hat] = min(F_V_vector);
-        F_trial = F_trial_vector(i_hat);
-        D_i_hat = PY(:,:,i_hat)-X;
-        normDsquared=norm(D_i_hat,'fro')^2;
+        if ~(selected_state.F > min(F_line)-branch_penalty(i_hat))
+            accepted = true;
+            break;
+        end
+        alpha = 0.5*alpha;
+        num_linesearch = num_linesearch+1;
+        if alpha < t_min
+            num_inexact = num_inexact+1;
+            diagnostics.stop_reason = 'line_search_failed';
+            diagnostics.failure_stage = 'line_search';
+            diagnostics.failure_message = 'No trial satisfied the line-search condition.';
+            break;
+        end
+        for i = 1:len_i_Aeta
+            PY(:,:,i) = X+0.5*(PY(:,:,i)-X);
+            directionNormSquared(i) = norm(PY(:,:,i)-X,'fro')^2;
+        end
     end
-
-    %% update and record function value, times, iteration
+    if ~accepted
+        break;
+    end
     X_old = X;
-    X = Z(:,:,i_hat);
-    AX = A * X;
-    BX = B * X;
-    traceXAX = sum(sum(X.*(AX)));
-    traceXBX = sum(sum(X.*(BX)));
-
-    F(end+1) = F_trial;  time_MPGSA_dcKFan_max(end+1) = toc(tstart); iteration(end+1) = iter;
-
-
-    if iter == maxiter
-        flag_maxiter =1;
-    end
-    
-
+    X = selected_X;
+    state = selected_state;
+    F(end+1) = state.F;
+    times(end+1) = toc(tstart);
+    iteration(end+1) = iter;
+    diagnostics.residual_valid = false;
+end
 end
 
-% output result setting
-X((abs(X)<=1e-5))=0;
-X_MPGSA_dcKFan_max=X;
-mean_ssn = sum(num_inner)/(iter-1);
-if iter == maxiter && sqrt(normDsquared)/t > 1e30
-    flag_succ = 0;
-    sparsity  = 0;
-    F_MPGSA_dcKFan_max = 0;
-    Vf_stop = 0;
-    print_format = 'MPGSA_dcKFan_max: algorithm does not converge within max iteration\n';
-    fprintf(1,print_format);
-else
-    flag_succ = 1;
-    sparsity= sum(sum(X_MPGSA_dcKFan_max==0))/(n*p);
-    F_MPGSA_dcKFan_max =  F(end);
-    Vf_stop = sqrt(normDsquared);
-
-    print_format = 'MPGSA_dcKFan_max:             %1.3f         %1.6e           %1.4f         %3.6f              %d                  %1.2e          %d                 %d               %d\n';
-    fprintf(1,print_format, iter, F(end), time_MPGSA_dcKFan_max(end),sparsity,num_linesearch,Vf_stop,SSN_num,inner_flag,num_inexact);
+output = mpgsa_solver_output(X,F,times,iteration,iter,num_linesearch,num_inexact,diagnostics,tstart);
+X_MPGSA_dcKFan_max = output.X;
+F_MPGSA_dcKFan_max = output.F(end);
+sparsity = output.sparsity;
+time_MPGSA_dcKFan_max = output.time;
+flag_succ = output.flag_succ;
+mean_ssn = output.mean_ssn;
+Vf_stop = output.Vf_stop;
+SSN_num = output.SSN_num;
+inner_flag = output.SSN_fail;
+diagnostics = output.diagnostics;
+fprintf(1,'MPGSA_dcKFan_max:             %1.3f         %1.6e           %1.4f         %3.6f              %d                  %1.2e          %d                 %d               %d\n',iter,F(end),time_MPGSA_dcKFan_max(end),sparsity,num_linesearch,Vf_stop,SSN_num,inner_flag,num_inexact);
 end
-
-
-
-

@@ -32,7 +32,7 @@ switch algo
         option.maxiter = 10000;  
         option.maxinner_iter = 100;
         option.maxnewton_iter = 100;
-        option.maxcg_iter = 100;
+        option.maxcg_iter = 300;
         %option.maxnewton_iter = 50;
         %option.maxcg_iter = 50;
         option.retraction = 'polar';
@@ -60,7 +60,7 @@ switch algo
         option.maxiter = 20000;  
         option.maxinner_iter = 100;
         option.maxnewton_iter = 100;
-        option.maxcg_iter = 100;
+        option.maxcg_iter = 300;
         %option.maxnewton_iter = 50;
         %option.maxcg_iter = 50;
         option.retraction = 'polar';

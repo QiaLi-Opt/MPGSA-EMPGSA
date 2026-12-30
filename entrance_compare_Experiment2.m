@@ -42,6 +42,10 @@ for id_n = 1:1
         succ_no.MPGSA_dcKFan_max_ada = 0;
         succ_no.MPGSA_dcKFan_max_Tsearch = 0;
 
+        % Keep the raw metrics and a separate eligibility mask for averages.
+        MPGSA_dcKFan.success = false(1,50);
+        MPGSA_dcKFan_max.success = false(1,50);
+
         % algorithm run N times and then get the average as result
         for test_id = 1:50
             %rng(test_id);
@@ -74,8 +78,14 @@ for id_n = 1:1
             MPGSA_dcKFan.SSN_num(test_id) = MPGSA_dcKFan_output.SSN_num;
             MPGSA_dcKFan.SSN_fail(test_id) = MPGSA_dcKFan_output.SSN_fail;
             MPGSA_dcKFan.line_fail(test_id) = MPGSA_dcKFan_output.line_fail;
-            if flag_succ.MPGSA_dcKFan == 1
+            MPGSA_dcKFan.flag(test_id) = flag_succ.MPGSA_dcKFan;
+            [MPGSA_dcKFan.success(test_id), MPGSA_dcKFan.stop_reason{test_id}] = ...
+                experiment_solver_status(MPGSA_dcKFan_output, flag_succ.MPGSA_dcKFan, [n,p]);
+            if MPGSA_dcKFan.success(test_id)
                 succ_no.MPGSA_dcKFan = succ_no.MPGSA_dcKFan + 1;
+            else
+                fprintf(fid, 'MPGSA_dcKFan trial %d excluded: %s.\n', ...
+                    test_id, MPGSA_dcKFan.stop_reason{test_id});
             end
 
 
@@ -91,62 +101,73 @@ for id_n = 1:1
             MPGSA_dcKFan_max.SSN_num(test_id) = MPGSA_dcKFan_max_output.SSN_num;
             MPGSA_dcKFan_max.SSN_fail(test_id) = MPGSA_dcKFan_max_output.SSN_fail;
             MPGSA_dcKFan_max.line_fail(test_id) = MPGSA_dcKFan_max_output.line_fail;
-            if flag_succ.MPGSA_dcKFan_max == 1
+            MPGSA_dcKFan_max.flag(test_id) = flag_succ.MPGSA_dcKFan_max;
+            [MPGSA_dcKFan_max.success(test_id), MPGSA_dcKFan_max.stop_reason{test_id}] = ...
+                experiment_solver_status(MPGSA_dcKFan_max_output, flag_succ.MPGSA_dcKFan_max, [n,p]);
+            if MPGSA_dcKFan_max.success(test_id)
                 succ_no.MPGSA_dcKFan_max = succ_no.MPGSA_dcKFan_max + 1;
+            else
+                fprintf(fid, 'MPGSA_dcKFan_max trial %d excluded: %s.\n', ...
+                    test_id, MPGSA_dcKFan_max.stop_reason{test_id});
             end
 
 
-            dcKfan=dcKfan+(abs(produce_problem.OptVal-MPGSA_dcKFan_output.fval)<=1e-6);
-            dcKfan_max=dcKfan_max+(abs(produce_problem.OptVal-MPGSA_dcKFan_max_output.fval)<=1e-6);
+            dcKfan=dcKfan+(MPGSA_dcKFan.success(test_id) && abs(produce_problem.OptVal-MPGSA_dcKFan_output.fval)<=1e-6);
+            dcKfan_max=dcKfan_max+(MPGSA_dcKFan_max.success(test_id) && abs(produce_problem.OptVal-MPGSA_dcKFan_max_output.fval)<=1e-6);
         end
     end
 
     %% record the average result
     % iter
-    iter.MPGSA_dcKFan(id_n) =  sum(MPGSA_dcKFan.iter(~isnan(MPGSA_dcKFan.iter)))/succ_no.MPGSA_dcKFan;
-    iter.MPGSA_dcKFan_max(id_n) =  sum(MPGSA_dcKFan_max.iter(~isnan(MPGSA_dcKFan_max.iter)))/succ_no.MPGSA_dcKFan_max;
+    iter.MPGSA_dcKFan(id_n) =  experiment_success_mean(MPGSA_dcKFan.iter, MPGSA_dcKFan.success);
+    iter.MPGSA_dcKFan_max(id_n) =  experiment_success_mean(MPGSA_dcKFan_max.iter, MPGSA_dcKFan_max.success);
 
 
     % Fval
-    Fval.MPGSA_dcKFan(id_n) =  sum(MPGSA_dcKFan.F(~isnan(MPGSA_dcKFan.F)))/succ_no.MPGSA_dcKFan;
-    Fval.MPGSA_dcKFan_max(id_n) =  sum(MPGSA_dcKFan_max.F(~isnan(MPGSA_dcKFan_max.F)))/succ_no.MPGSA_dcKFan_max;
+    Fval.MPGSA_dcKFan(id_n) =  experiment_success_mean(MPGSA_dcKFan.F, MPGSA_dcKFan.success);
+    Fval.MPGSA_dcKFan_max(id_n) =  experiment_success_mean(MPGSA_dcKFan_max.F, MPGSA_dcKFan_max.success);
 
 
     % time
-    time.MPGSA_dcKFan(id_n) =  sum(MPGSA_dcKFan.times(~isnan(MPGSA_dcKFan.times)))/succ_no.MPGSA_dcKFan;
-    time.MPGSA_dcKFan_max(id_n) =  sum(MPGSA_dcKFan_max.times(~isnan(MPGSA_dcKFan_max.times)))/succ_no.MPGSA_dcKFan_max;
+    time.MPGSA_dcKFan(id_n) =  experiment_success_mean(MPGSA_dcKFan.times, MPGSA_dcKFan.success);
+    time.MPGSA_dcKFan_max(id_n) =  experiment_success_mean(MPGSA_dcKFan_max.times, MPGSA_dcKFan_max.success);
 
 
     % sparsity
-    sparsity.MPGSA_dcKFan(id_n) =  sum(MPGSA_dcKFan.sparse(~isnan(MPGSA_dcKFan.sparse)))/succ_no.MPGSA_dcKFan;
-    sparsity.MPGSA_dcKFan_max(id_n) =  sum(MPGSA_dcKFan_max.sparse(~isnan(MPGSA_dcKFan_max.sparse)))/succ_no.MPGSA_dcKFan_max;
+    sparsity.MPGSA_dcKFan(id_n) =  experiment_success_mean(MPGSA_dcKFan.sparse, MPGSA_dcKFan.success);
+    sparsity.MPGSA_dcKFan_max(id_n) =  experiment_success_mean(MPGSA_dcKFan_max.sparse, MPGSA_dcKFan_max.success);
 
 
     % num_linesearch
-    num_linesearch.MPGSA_dcKFan(id_n) =  sum(MPGSA_dcKFan.num_linesearch(~isnan(MPGSA_dcKFan.num_linesearch)))/succ_no.MPGSA_dcKFan;
-    num_linesearch.MPGSA_dcKFan_max(id_n) =  sum(MPGSA_dcKFan_max.num_linesearch(~isnan(MPGSA_dcKFan_max.num_linesearch)))/succ_no.MPGSA_dcKFan_max;
+    num_linesearch.MPGSA_dcKFan(id_n) =  experiment_success_mean(MPGSA_dcKFan.num_linesearch, MPGSA_dcKFan.success);
+    num_linesearch.MPGSA_dcKFan_max(id_n) =  experiment_success_mean(MPGSA_dcKFan_max.num_linesearch, MPGSA_dcKFan_max.success);
 
 
     % Vf_stop
-    Vf_stop.MPGSA_dcKFan(id_n) =  sum(MPGSA_dcKFan.Vf_stop(~isnan(MPGSA_dcKFan.Vf_stop)))/succ_no.MPGSA_dcKFan;
-    Vf_stop.MPGSA_dcKFan_max(id_n) =  sum(MPGSA_dcKFan_max.Vf_stop(~isnan(MPGSA_dcKFan_max.Vf_stop)))/succ_no.MPGSA_dcKFan_max;
+    Vf_stop.MPGSA_dcKFan(id_n) =  experiment_success_mean(MPGSA_dcKFan.Vf_stop, MPGSA_dcKFan.success);
+    Vf_stop.MPGSA_dcKFan_max(id_n) =  experiment_success_mean(MPGSA_dcKFan_max.Vf_stop, MPGSA_dcKFan_max.success);
 
 
     % SSN_num
-    SSN_num.MPGSA_dcKFan(id_n) =  sum(MPGSA_dcKFan.SSN_num(~isnan(MPGSA_dcKFan.SSN_num)))/succ_no.MPGSA_dcKFan;
-    SSN_num.MPGSA_dcKFan_max(id_n) =  sum(MPGSA_dcKFan_max.SSN_num(~isnan(MPGSA_dcKFan_max.SSN_num)))/succ_no.MPGSA_dcKFan_max;
+    SSN_num.MPGSA_dcKFan(id_n) =  experiment_success_mean(MPGSA_dcKFan.SSN_num, MPGSA_dcKFan.success);
+    SSN_num.MPGSA_dcKFan_max(id_n) =  experiment_success_mean(MPGSA_dcKFan_max.SSN_num, MPGSA_dcKFan_max.success);
 
     % SSN_fail
-    SSN_fail.MPGSA_dcKFan(id_n) =  sum(MPGSA_dcKFan.SSN_fail(~isnan(MPGSA_dcKFan.SSN_fail)))/succ_no.MPGSA_dcKFan;
-    SSN_fail.MPGSA_dcKFan_max(id_n) =  sum(MPGSA_dcKFan_max.SSN_fail(~isnan(MPGSA_dcKFan_max.SSN_fail)))/succ_no.MPGSA_dcKFan_max;
+    SSN_fail.MPGSA_dcKFan(id_n) =  experiment_success_mean(MPGSA_dcKFan.SSN_fail, MPGSA_dcKFan.success);
+    SSN_fail.MPGSA_dcKFan_max(id_n) =  experiment_success_mean(MPGSA_dcKFan_max.SSN_fail, MPGSA_dcKFan_max.success);
 
 
     % line_fail
-    line_fail.MPGSA_dcKFan(id_n) =  sum(MPGSA_dcKFan.line_fail(~isnan(MPGSA_dcKFan.line_fail)))/succ_no.MPGSA_dcKFan;
-    line_fail.MPGSA_dcKFan_max(id_n) =  sum(MPGSA_dcKFan_max.line_fail(~isnan(MPGSA_dcKFan_max.line_fail)))/succ_no.MPGSA_dcKFan_max;
+    line_fail.MPGSA_dcKFan(id_n) =  experiment_success_mean(MPGSA_dcKFan.line_fail, MPGSA_dcKFan.success);
+    line_fail.MPGSA_dcKFan_max(id_n) =  experiment_success_mean(MPGSA_dcKFan_max.line_fail, MPGSA_dcKFan_max.success);
 
 
     %% print out the average result
+    fprintf(fid, 'Means include successful runs only; no successful runs gives NaN.\n');
+    fprintf(fid, 'MPGSA_dcKFan convergence successes: %d/%d; failures: %d.\n', ...
+        succ_no.MPGSA_dcKFan, numel(MPGSA_dcKFan.success), sum(~MPGSA_dcKFan.success));
+    fprintf(fid, 'MPGSA_dcKFan_max convergence successes: %d/%d; failures: %d.\n', ...
+        succ_no.MPGSA_dcKFan_max, numel(MPGSA_dcKFan_max.success), sum(~MPGSA_dcKFan_max.success));
     fprintf(fid,'===============================================================================================================================================================================================\n');
     fprintf(fid,'- n -- p -- mu --------\n');
     fprintf(fid,'%4d %3d    %3.3f \n',n,p,test_mu);

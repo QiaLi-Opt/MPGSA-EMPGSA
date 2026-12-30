@@ -1,4 +1,4 @@
-function [ x_prox,Act_set ,Inact_set] = prox_l1(  b ,lambda,r )
+function [ x_prox,Act_set ,Inact_set] = proximal_l1(  b ,lambda,r )
 
     a = abs(b)-lambda;
     if r < 15

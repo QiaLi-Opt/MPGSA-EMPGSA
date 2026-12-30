@@ -1,6 +1,23 @@
-function [Z,j,Lam,r_l,stop_flag] = Semi_newton_matrix(n,r,X,t, B,mut,inner_tol,prox_fun,inner_max_iter,Lam0,Dn,pDn)
+function [Z,j,Lam,r_l,stop_flag,info] = Semi_newton_matrix(n,r,X,t, B,mut,inner_tol,prox_fun,inner_max_iter,Lam0,Dn,pDn)
 %find the zero of X'*Z(Lam)+ Z(Lam)'*X=2*I, where z(Lam) is the proximal
 %point of B+2*t*X*Lam      %prox_number=0;
+% Existing five outputs are unchanged; INFO records the internal solve path.
+validateattributes(t,{'numeric'},{'scalar','real','finite','positive'});
+validateattributes(mut,{'numeric'},{'scalar','real','finite','nonnegative'});
+validateattributes(inner_tol,{'numeric'},{'scalar','real','finite','positive'});
+validateattributes(inner_max_iter,{'numeric'},{'scalar','integer','nonnegative'});
+if ~isequal(size(X),[n,r]) || ~isequal(size(B),[n,r]) ...
+        || ~isequal(size(Lam0),[r,r]) || any(~isfinite(X(:))) ...
+        || any(~isfinite(B(:))) || any(~isfinite(Lam0(:)))
+    error('MPGSA:SSNInput','SSN matrices must have compatible finite entries.');
+end
+info = struct('method','direct','cg_iterations',0,'cg_failures',0, ...
+    'stop_reason','iteration_limit','dense_workspace_entries',0, ...
+    'iterations',0,'residual',Inf,'converged',false);
+if r >= 15, info.method = 'cg'; end
+j = 0;
+stop_flag = 1;
+failureReason = '';
 XtX = eye(r);
 Xt  = X';
 %global  Dn pDn
@@ -8,20 +25,30 @@ Xt  = X';
 Lam = Lam0;
 X_Lam_prod = B + 2*t*(X*Lam);
 [Z,Act_set,Inact_set] = prox_fun(X_Lam_prod,mut,r);
+if ~isequal(size(Z),[n,r]) || any(~isfinite(Z(:)))
+    r_l = Inf;
+    info.stop_reason = 'nonfinite_prox';
+    return;
+end
 ZX = Z'*X;
 R_Lam = ZX+ZX'-2*eye(r);
-RE = pDn*R_Lam(:);
+if r < 15
+    RE = pDn*R_Lam(:);
+end
 %  s = s - r_s/gd;
 r_l = norm(R_Lam,'fro');
-g=zeros(r^2);
+% The CG branch never needs a p^2-by-p^2 dense matrix or duplication map.
+if r < 15
+    g = zeros(r^2);
+    info.dense_workspace_entries = r^4;
+end
 %g=sparse(n^2,n^2);
 lambda = 0.2;
 eta1 = 0.1;
 eta2 = 0.3;
 sigma = r_l;
 lambda0 = 1e-3;
-j = 0;
-while r_l^2 > inner_tol && j < inner_max_iter
+while isfinite(r_l) && r_l^2 > inner_tol && j < inner_max_iter
     
     reg = lambda*max(min(r_l,0.1),1e-11);
     nnzZ = nnz(Z);
@@ -69,11 +96,25 @@ while r_l^2 > inner_tol && j < inner_max_iter
             end
         end
         fun =@(x) linop(Blkd,x,r,t,reg);
-        [new_d,~,~] = conjgrad(fun,-R_Lam,min(1e-4,1e-3*r_l));
+        [new_d,cgSteps,cgResidual,cgFlag] = conjgrad(fun,-R_Lam,min(1e-4,1e-3*r_l));
+        info.cg_iterations = info.cg_iterations + cgSteps;
+        if cgFlag ~= 0
+            info.cg_failures = info.cg_failures + 1;
+        end
+        % A breakdown cannot supply a Newton direction. A finite inexact
+        % direction at the CG limit is still tested by the SSN globalization.
+        if cgFlag == 2 || ~isfinite(cgResidual)
+            failureReason = 'cg_breakdown';
+            break;
+        end
         % norm_d = norm(new_d)^2;
     end
+    if any(~isfinite(new_d(:)))
+        failureReason = 'nonfinite_newton_direction';
+        break;
+    end
     previous_Z = Z;
-    dual_slope = sum(R_Lam .* new_d, 'all');
+    dual_slope = sum(sum(R_Lam .* new_d));
     dual_step = 0;
     t_new = 1;
     X_d_prod = 2*t*(X*new_d);
@@ -83,10 +124,10 @@ while r_l^2 > inner_tol && j < inner_max_iter
     R_Lam_new = ZX+ZX'-2*XtX;
     r_l_new = norm(R_Lam_new,'fro');
 
-    while r_l_new^2 >= r_l^2*(1 - 0.001*t_new) && t_new > 1e-3
+    while (~isfinite(r_l_new) || r_l_new^2 >= r_l^2*(1 - 0.001*t_new)) && t_new > 1e-3
         if dual_step == 0 && dual_slope < 0
             % Q(Lam) = ||Z(Lam)||_F^2/(2*t) - 2*trace(Lam), with gradient R_Lam.
-            dual_change = sum((Z-previous_Z) .* (Z+previous_Z), 'all')/(2*t) ...
+            dual_change = sum(sum((Z-previous_Z) .* (Z+previous_Z)))/(2*t) ...
                 - 2*t_new*trace(new_d);
             if dual_change < 0.001*t_new*dual_slope
                 dual_step = t_new;
@@ -109,11 +150,19 @@ while r_l^2 > inner_tol && j < inner_max_iter
         r_l_new = norm(R_Lam_new,'fro');
     end
 
+    if ~isfinite(r_l_new) || any(~isfinite(Z(:)))
+        % Keep the last finite proximal point and multiplier on failure.
+        Z = previous_Z;
+        failureReason = 'nonfinite_trial';
+        break;
+    end
     Lam = Lam + t_new*new_d;
     r_l = r_l_new;
     %   sigma = r_l;
         R_Lam = R_Lam_new;
-        RE = pDn*R_Lam(:);
+        if r < 15
+            RE = pDn*R_Lam(:);
+        end
         X_Lam_prod = X_Lam_new_prod;
     %     else
     %         V = Lam - sum(sum(R_Lam_new.*(Lam-Lam_new)))/r_l_new^2* R_Lam_new;
@@ -155,7 +204,18 @@ while r_l^2 > inner_tol && j < inner_max_iter
     
     j = j+1;
 end
-stop_flag = double(~(r_l^2 <= inner_tol));
+stop_flag = double(~(isfinite(r_l) && r_l^2 <= inner_tol ...
+    && all(isfinite(Z(:))) && all(isfinite(Lam(:)))));
+if stop_flag == 0
+    info.stop_reason = 'residual_tolerance';
+elseif ~isempty(failureReason)
+    info.stop_reason = failureReason;
+elseif ~isfinite(r_l)
+    info.stop_reason = 'nonfinite_residual';
+end
+info.iterations = j;
+info.residual = r_l;
+info.converged = (stop_flag == 0);
 end
 
 function V = linop(Block_d,x,n,t,reg)
