@@ -57,7 +57,7 @@ The two smooth experiment scripts use `eta = 1e-8`, and the nonsmooth experiment
 
 MPGSA and EMPGSA return the last accepted iterate, its objective value, and the objective history. `flag_succ` indicates whether the solver met its stopping criterion. On failure, `stop_reason` explains why the run stopped. Sparsity counts entries with magnitude at most `1e-5` without changing the returned matrix.
 
-Experiment summaries report convergence counts and average MPGSA and EMPGSA results over successful runs. The classification scripts report the number of valid SVM results used for accuracy.
+Experiment summaries report convergence counts and average results over successful runs for all compared solvers. The classification scripts also report the number of valid SVM results used for accuracy.
 
 ## Citation
 
