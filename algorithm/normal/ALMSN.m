@@ -1,5 +1,12 @@
 % 
-classdef SPCANewtonNew
+% Adapted from the ALMSSN implementation accompanying the work of
+% Yuhao Zhou, Chenglong Bao, Chao Ding, and Jun Zhu.
+% Upstream source: https://github.com/miskcoo/almssn/blob/8ac940f394b421e29b5d5964a39d01b07892b51d/almssn/SPCANewtonNew.m
+% Modified by MPGSA-EMPGSA contributors through 2026-12-30 for the sparse
+% trace-ratio problem, including derivative and solver control updates.
+% Distributed under the GNU General Public License, version 3.
+% See licenses/ALMSN_LICENSE.txt.
+classdef ALMSN
 properties
     n
     r
@@ -529,7 +536,7 @@ methods
         if isfield(options, 'algname')
             obj.algname = options.algname;
         else
-            obj.algname = 'ALMSSN';
+            obj.algname = 'ALMSN';
         end
 
 

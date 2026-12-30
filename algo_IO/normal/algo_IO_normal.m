@@ -17,7 +17,7 @@ switch algo_name
 %     case {'MPGSA_FISTA'}
 %         [output] = MPGSA_FISTA(option);
     case {'almssn'}
-        almssn_solver = SPCANewtonNew();
+        almssn_solver = ALMSN();
         almssn_solver = almssn_solver.init(option);
         almssn_solver = almssn_solver.run(option.tol);
         output = almssn_solver.record;

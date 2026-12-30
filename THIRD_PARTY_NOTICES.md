@@ -1,12 +1,13 @@
 # Third-party notices
 
-The root [MIT License](LICENSE) covers original project contributions. The components below retain their respective copyright notices and license terms.
+The root [MIT License](LICENSE) covers the original MPGSA and EMPGSA code. The components below are distributed under their respective license terms.
 
 ## Component inventory
 
 | Component and local paths | Attribution | License and local notice |
 | --- | --- | --- |
 | ManPG adaptations: `SSN_subproblem/Semi_newton_matrix.m`, `SSN_subproblem/conjgrad.m`, `misc/proximal_l1.m` | ManPG; upstream documentation by Shixiang Chen; accompanying paper by Shixiang Chen, Shiqian Ma, Anthony Man-Cho So, and Tong Zhang | MIT as stated in the upstream README; see the provenance record below |
+| ALMSN adaptation in `algorithm/normal/ALMSN.m` | Upstream ALMSSN implementation accompanying the paper by Yuhao Zhou, Chenglong Bao, Chao Ding, and Jun Zhu | GNU GPL version 3, [license text](licenses/ALMSN_LICENSE.txt) |
 | `misc/DuplicationM.m`, `misc/itril.m` | Bruno Luong, 2009 | BSD-2-Clause; [original license text](licenses/BrunoLuong_LICENSE.txt) |
 | `misc/kpNorm.m` | Nathaniel Johnston, QETLAB | BSD-2-Clause; [original license text](licenses/QETLAB_LICENSE.txt) |
 | `toolbox/OptM/` | Zaiwen Wen and Wotao Yin; bundled notices specify 2010 and 2018 | GPL-3.0-or-later; [LICENSE](toolbox/OptM/LICENSE) and [package README](toolbox/OptM/readme.md) |
@@ -26,6 +27,14 @@ The upstream SSN solver and its conjugate-gradient and proximal helpers are in `
 For academic use of the ManPG component, please cite:
 
 > Shixiang Chen, Shiqian Ma, Anthony Man-Cho So, and Tong Zhang. *Proximal Gradient Method for Nonsmooth Optimization over the Stiefel Manifold*. arXiv:1811.00980.
+
+## ALMSN adaptation
+
+The ALMSN solver used for comparison is adapted from the [upstream sparse PCA solver](https://github.com/miskcoo/almssn/blob/8ac940f394b421e29b5d5964a39d01b07892b51d/almssn/SPCANewtonNew.m). The adaptation uses the sparse trace-ratio objective and its derivatives, with changes to the line searches and convergence checks.
+
+The adapted solver is distributed under the GNU GPL version 3. The [local license text](licenses/ALMSN_LICENSE.txt) reproduces the [upstream license](https://github.com/miskcoo/almssn/blob/8ac940f394b421e29b5d5964a39d01b07892b51d/LICENSE).
+
+The accompanying paper is Yuhao Zhou, Chenglong Bao, Chao Ding, and Jun Zhu, *A semismooth Newton based augmented Lagrangian method for nonsmooth optimization on matrix manifolds*, Mathematical Programming, 201, 1–61 (2023). See the [published article](https://doi.org/10.1007/s10107-022-01898-1).
 
 ## Bruno Luong's triangular-indexing utilities
 

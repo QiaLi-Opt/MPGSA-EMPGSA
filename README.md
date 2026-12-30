@@ -69,10 +69,10 @@ If you use this code in academic work, please cite the accompanying paper.
 
 The semismooth Newton (SSN) implementation in [SSN_subproblem](SSN_subproblem) and [misc/proximal_l1.m](misc/proximal_l1.m) are adapted from [ManPG](https://github.com/chenshixiang/ManPG), accompanying the work of Shixiang Chen, Shiqian Ma, Anthony Man-Cho So, and Tong Zhang. We thank the authors for making their code available.
 
+The ALMSN comparison solver in [algorithm/normal/ALMSN.m](algorithm/normal/ALMSN.m) is adapted from the [ALMSSN implementation by Zhou et al.](https://github.com/miskcoo/almssn) for the sparse trace-ratio problem. The implementation accompanies their [Mathematical Programming paper](https://doi.org/10.1007/s10107-022-01898-1).
+
 The repository also uses QETLAB's `kpNorm` by Nathaniel Johnston, triangular-indexing utilities by Bruno Luong, and the bundled Manopt, OptM, and LIBSVM packages. Their source attributions and license locations are recorded in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## License
 
-The project authors license their original contributions, including the [ALMSN comparison implementation](algorithm/normal/SPCANewtonNew.m), under the [MIT License](LICENSE).
-
-Third-party components are distributed under the terms listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+The original MPGSA and EMPGSA code is available under the [MIT License](LICENSE). The adapted ALMSN solver is distributed under the [GNU General Public License, version 3](licenses/ALMSN_LICENSE.txt). [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) lists the licenses of the bundled dependencies.
